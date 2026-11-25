@@ -4722,10 +4722,17 @@ fn main() -> ExitCode {
                                                             match retry_f {
                                                                 None => println!("  late retry: not exported"),
                                                                 // SAFETY: as above.
-                                                                Some(f) => match unsafe { linker::game_activity::appbridge_call_bare(f as *mut std::ffi::c_void) } {
-                                                                    Ok(()) => println!("  late retry: nativeRetryInit ok"),
-                                                                    Err(e) => println!("  late retry failed: {e}"),
-                                                                },
+                                                                Some(f) => {
+                                                                    // `nativeRetryInit` rebuilds the Lua app shell
+                                                                    // from scratch, so a `--join-url` published to
+                                                                    // the first one is stale once this runs -- see
+                                                                    // `deeplink::redeliver_before_retry`'s own doc.
+                                                                    cordial_runtime::deeplink::redeliver_before_retry(lib);
+                                                                    match unsafe { linker::game_activity::appbridge_call_bare(f as *mut std::ffi::c_void) } {
+                                                                        Ok(()) => println!("  late retry: nativeRetryInit ok"),
+                                                                        Err(e) => println!("  late retry failed: {e}"),
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     });
@@ -4850,10 +4857,17 @@ fn main() -> ExitCode {
                                                         match lib.symbol("Java_com_roblox_client_startup_MainGameActivity_nativeRetryInit") {
                                                             None => println!("  late retry: not exported"),
                                                             // SAFETY: `f` is a native resolved via a symbol lookup against the loaded libroblox.so, which is never unloaded.
-                                                            Some(f) => match unsafe { linker::game_activity::appbridge_call_bare(f) } {
-                                                                Ok(()) => println!("  late retry: nativeRetryInit ok"),
-                                                                Err(e) => println!("  late retry failed: {e}"),
-                                                            },
+                                                            Some(f) => {
+                                                                // `nativeRetryInit` rebuilds the Lua app shell
+                                                                // from scratch, so a `--join-url` published to
+                                                                // the first one is stale once this runs -- see
+                                                                // `deeplink::redeliver_before_retry`'s own doc.
+                                                                cordial_runtime::deeplink::redeliver_before_retry(lib);
+                                                                match unsafe { linker::game_activity::appbridge_call_bare(f) } {
+                                                                    Ok(()) => println!("  late retry: nativeRetryInit ok"),
+                                                                    Err(e) => println!("  late retry failed: {e}"),
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

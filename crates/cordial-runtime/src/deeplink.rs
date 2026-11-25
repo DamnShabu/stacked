@@ -808,6 +808,12 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
 /// report the same link three times.
 static ARMED: std::sync::Mutex<Option<(linker::Library, JoinUrl)>> = std::sync::Mutex::new(None);
 
+/// The last link [`deliver`] published, kept past [`ARMED`]'s one-shot take so
+/// [`redeliver_before_retry`] still has it after [`tick`] has already reported.
+/// Unlike `ARMED` this is never consumed -- a launch delivers at most one link,
+/// so there is nothing for a second read to collide with.
+static LAST_DELIVERED: std::sync::Mutex<Option<(linker::Library, JoinUrl)>> = std::sync::Mutex::new(None);
+
 /// Set by the engine's own `APP_READY`, read by the looper thread.
 static APP_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -820,7 +826,45 @@ extern "C" fn on_app_ready(_state: *const std::ffi::c_char) {
 
 fn arm(lib: linker::Library, url: &JoinUrl) {
     *ARMED.lock().expect("no other thread panics holding this") = Some((lib, url.clone()));
+    *LAST_DELIVERED.lock().expect("no other thread panics holding this") = Some((lib, url.clone()));
     linker::game_activity::app_ready_set_sink(Some(on_app_ready));
+}
+
+/// Re-publish the link [`deliver`] handed the engine, immediately before a
+/// `nativeRetryInit` that rebuilds the Lua app shell from scratch.
+///
+/// **Why this exists.** `load.rs`'s own "late post" -- a repeat of
+/// `nativePostClientSettingsLoadedInitialization3` followed by
+/// `nativeRetryInit`, roughly 250–500ms after the first flags load, unconditional
+/// rather than limited to a build whose flags failed to load from cache
+/// (ADR-065) -- races the deep-link publish `deliver` already made. Measured on
+/// 2.748.0.1527, five `--join-url` launches of the same link against the same
+/// pinned build and profile: in the two that joined, the engine's own log shows
+/// `initializeLuaApp_`'s `isDeeplinkToGame` check landing *before* the late
+/// `nativePostClientSettingsLoadedInitialization3`; in the three that stayed on
+/// Home, it landed *after*. Same binary, same link, only the order differed.
+/// `load.rs` already carried a comment guessing exactly this -- "a launch with
+/// `--join-url` sometimes stayed on Home instead of joining. That the second
+/// build is what loses the link is INFERRED" -- written before this was
+/// confirmed.
+///
+/// `nativeRetryInit` is named for what it does: Cordial's own comment at its
+/// call site records it building a second Vulkan device and a second
+/// `game loaded: place 0`, so whatever `deliver` published to the first Lua app
+/// shell is stale once this runs, the same way it would be stale for a second
+/// cold start. Publishing again is exactly what [`publish_url`]'s own doc
+/// already says a second `APP_READY` produces -- a second `Game.launch` with a
+/// second `joinAttemptId` -- which is what the rebuilt shell needs if it is the
+/// one that actually finishes.
+///
+/// Does nothing when no link was delivered this launch, or when the build has
+/// no `MessageBus.publishRaw` ([`publish_url`] says so itself).
+pub fn redeliver_before_retry(lib: linker::Library) {
+    let last = LAST_DELIVERED.lock().expect("no other thread panics holding this").clone();
+    let Some((_, url)) = last else { return };
+    if publish_url(lib, &url, "before late retry") {
+        arm(lib, &url);
+    }
 }
 
 /// Called from the looper each pass. Does nothing at all until the engine has

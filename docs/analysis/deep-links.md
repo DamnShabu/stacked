@@ -373,3 +373,61 @@ the other crate.
   Only `placeId` was exercised; the engine's own pattern lists the others, so
   they are expected to, which is not the same as having seen it. §6.2 refuses to
   translate a desktop link that needs any of them for exactly that reason.
+
+## 8. 2026-11-25: a regression on 2.746+, and why it resists a clean A/B
+
+**2.734.0.917 joins reliably on `--join-url`; 2.746.0.1266 and 2.748.0.1527
+don't, most of the time.** `isColdStartDeeplinkToGame()` (logged by the engine
+as `isDeeplinkToGame` inside `initializeLuaApp_`) came back `false` on repeated
+signed-in runs against the flatpak build, where it was `true` on 2.734 the same
+day.
+
+**What this is not, measured.** 2.746 added eight `JNILinkingProtocol` natives
+over 2.734 -- `nativeCreateInternalDlic`, `nativeDetectDlic`, `nativeDlicGetUrl`,
+`nativeDlicSetUrl`, `nativeDlicSetParams`, `nativeDlicSetState`,
+`nativeDlicSetTerminated`, `nativeEngineShouldHandleDlic` -- and the engine logs
+`[FLog::Warning] DLIC seedless detect (seed_absent, admitted): roblox://...`
+immediately before the failed check, which reads like the engine wanting a
+"seed" Cordial's plain `publishRaw` doesn't supply. **This was tried and
+ruled out.** Calling `nativeCreateInternalDlic("cordial", url)` directly (the
+only two of the eight with a descriptor in the dex -- the other six are
+exported but declared nowhere Java calls them, so their argument shapes are
+not established) consistently returns an empty id, and the "seedless detect,
+admitted" warning appears verbatim in the engine's log on runs that *did* join
+as well as ones that didn't. It is not the discriminator.
+
+**What is INFERRED, from one clean comparison before the confound below hit.**
+Two consecutive runs, same build, same link, same profile: in the one that
+joined, the engine's log shows `initializeLuaApp_`'s `isDeeplinkToGame` check
+landing in the same instant as the publish; in the one that didn't,
+`nativePostClientSettingsLoadedInitialization3` -- `load.rs`'s own "late post",
+unconditional rather than limited to a build whose flags failed to load from
+cache (ADR-065) -- landed first. `load.rs` already carried a comment guessing
+this: "a launch with `--join-url` sometimes stayed on Home instead of joining.
+That the second build is what loses the link is INFERRED." This is a race
+between Cordial's single early publish and whatever the engine's own
+"seedless" admission does asynchronously, not a missing API call -- consistent
+with 2.734 never needing a retry layer at all. `deeplink::redeliver_before_retry`
+publishes the link again immediately before `nativeRetryInit`, on the theory
+that a rebuilt Lua app shell needs its own publish the same way a second cold
+start would. It is in the tree. **It is not confirmed to fix anything.**
+
+**Why it isn't confirmed: this investigation's own repeated joins likely
+throttled the test account.** The first measurement of this session was clean
+and positive -- `isDeeplinkToGame:true`, then `Joining game ... place 1818`,
+then `onGameLoaded: placeId:1818` in the engine's own log, a real join,
+measured. Chasing a second clean comparison took roughly 40 more automated
+`--join-url` launches against the same signed-in account inside about two
+hours, after which **vanilla, unmodified HEAD** started failing 9/9 in a row,
+including against a different place id, where it had succeeded minutes
+earlier. AGENTS.md's own caution -- "enforcement is automated, runs in waves"
+-- is the likeliest explanation, and it is this investigation's own doing, not
+something a clean install would reproduce. No further A/B between the fix and
+its absence was possible once every run failed regardless of the code.
+
+**What a later session needs to do that this one couldn't:** re-run the same
+comparison on a cooldown account or a fresh one, spaced minutes apart rather
+than seconds, and confirm `redeliver_before_retry` actually moves the success
+rate rather than merely being a plausible no-op. Until then this is a
+reasoned, low-risk mitigation (it does nothing when no link was delivered, or
+when the build has no `publishRaw`), not a verified fix.
