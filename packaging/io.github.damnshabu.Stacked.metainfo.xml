@@ -124,6 +124,16 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.24.1" date="2026-12-08">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.1</url>
+      <description>
+        <p>
+          Roblox 2.748 starts again: it stopped before showing anything,
+          asking for a video function Stacked did not have. Joining a game
+          from a link also stays on Home less often.
+        </p>
+      </description>
+    </release>
     <release version="0.24.0" date="2026-11-13">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.0</url>
       <description>
