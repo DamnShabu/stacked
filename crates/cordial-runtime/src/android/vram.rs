@@ -17,9 +17,15 @@ pub(super) static HOST_FREE: AtomicUsize = AtomicUsize::new(0);
 static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
 static PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
-/// Handle -> size, so a free can be subtracted. The engine sub-allocates, so
-/// this sees hundreds of calls, not one per texture.
-static SIZES: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
+static LARGEST: AtomicU64 = AtomicU64::new(0);
+/// The engine's live bytes per heap, so a log says which pool fills.
+static HEAP_LIVE: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+/// The last 512 MiB step [`vk_allocate_memory`] announced.
+static STEP: AtomicU64 = AtomicU64::new(0);
+/// Handle -> (size, heap), so a free can be subtracted. The engine
+/// sub-allocates, so this sees hundreds of calls, not one per texture.
+static SIZES: Mutex<Option<HashMap<u64, (u64, usize)>>> = Mutex::new(None);
+const STEP_BYTES: u64 = 512 << 20;
 
 const MIB: u64 = 1 << 20;
 
@@ -52,9 +58,19 @@ pub(super) extern "C" fn vk_allocate_memory(
     if rc == 0 {
         // SAFETY: the driver reported success, so the handle is written.
         let handle = unsafe { *memory_out };
-        SIZES.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, size);
+        let heap = heap_of_type(type_index).map_or(16, |h| h as usize);
+        SIZES.lock().unwrap().get_or_insert_with(HashMap::new).insert(handle, (size, heap));
+        if let Some(h) = HEAP_LIVE.get(heap) {
+            h.fetch_add(size, Relaxed);
+        }
+        LARGEST.fetch_max(size, Relaxed);
         let live = LIVE_BYTES.fetch_add(size, Relaxed) + size;
         PEAK_BYTES.fetch_max(live, Relaxed);
+        // Growth between health lines, timestamped: once per new 512 MiB high.
+        let step = live / STEP_BYTES;
+        if step > 0 && STEP.fetch_max(step, Relaxed) < step {
+            println!("[android] vulkan: engine graphics memory passed {} MiB; {}", step * 512, summary());
+        }
     } else {
         FAILED.fetch_add(1, Relaxed);
         println!(
@@ -73,8 +89,11 @@ pub(super) extern "C" fn vk_allocate_memory(
 }
 
 pub(super) extern "C" fn vk_free_memory(device: *mut c_void, memory: u64, allocator: *const c_void) {
-    if let Some(size) = SIZES.lock().unwrap().as_mut().and_then(|m| m.remove(&memory)) {
+    if let Some((size, heap)) = SIZES.lock().unwrap().as_mut().and_then(|m| m.remove(&memory)) {
         LIVE_BYTES.fetch_sub(size, Relaxed);
+        if let Some(h) = HEAP_LIVE.get(heap) {
+            h.fetch_sub(size, Relaxed);
+        }
     }
     let f = HOST_FREE.load(Relaxed);
     if f != 0 {
@@ -117,13 +136,14 @@ fn heap_of_type(type_index: u32) -> Option<u32> {
     (type_index < 32).then(|| rd::<u32>(&p.0, 20 + type_index as usize * 8 + 4))
 }
 
-/// `vram: engine 3812 MiB live (peak 3900) in 512 allocs, 0 failed; heap0 3900/7800 MiB used/budget, size 8188 DEVICE_LOCAL; heap1 ...`
+/// `vram: engine 3812 MiB live (peak 3900) in 512 allocs, largest 64 MiB, 0 failed; heap0 engine 3700, 3900/7800 MiB used/budget, size 8188 DEVICE_LOCAL; heap1 ...`
 pub fn summary() -> String {
     let count = SIZES.lock().unwrap().as_ref().map_or(0, |m| m.len());
     let mut s = format!(
-        "vram: engine {} MiB live (peak {}) in {count} allocs, {} failed",
+        "vram: engine {} MiB live (peak {}) in {count} allocs, largest {} MiB, {} failed",
         LIVE_BYTES.load(Relaxed) / MIB,
         PEAK_BYTES.load(Relaxed) / MIB,
+        LARGEST.load(Relaxed) / MIB,
         FAILED.load(Relaxed),
     );
     if let Some((p, b)) = query() {
@@ -134,7 +154,8 @@ pub fn summary() -> String {
             let budget = rd::<u64>(&b.0, 16 + h * 8);
             let usage = rd::<u64>(&b.0, 144 + h * 8);
             s += &format!(
-                "; heap{h} {}/{} MiB used/budget, size {}{}",
+                "; heap{h} engine {}, {}/{} MiB used/budget, size {}{}",
+                HEAP_LIVE[h].load(Relaxed) / MIB,
                 usage / MIB,
                 budget / MIB,
                 size / MIB,

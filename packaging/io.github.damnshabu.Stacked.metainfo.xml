@@ -124,6 +124,16 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.24.3" date="2026-12-11">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.3</url>
+      <description>
+        <p>
+          The graphics memory log now says which memory pool Roblox fills,
+          its largest single allocation, and when its total passes each
+          further 512 MB.
+        </p>
+      </description>
+    </release>
     <release version="0.24.2" date="2026-12-11">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.2</url>
       <description>
