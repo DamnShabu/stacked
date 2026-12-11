@@ -1141,6 +1141,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 "{}",
                 health_line(drawn, secs, now, super::frame_pacing::summary().as_deref())
             );
+            println!("[cordial] {}", super::vram::summary());
             flush_stdout();
             heartbeat_at = std::time::Instant::now();
             heartbeat_presents = now;

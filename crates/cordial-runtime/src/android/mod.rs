@@ -29,6 +29,7 @@ pub mod looper;
 pub mod surface_params;
 pub mod system;
 pub mod text_geometry;
+pub mod vram;
 pub mod vulkan;
 pub mod wl_dmabuf;
 pub mod wayland;

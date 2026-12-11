@@ -407,6 +407,19 @@ pub fn get_instance_proc_addr_symbol() -> Option<*mut c_void> {
 /// true of every driver when you ask without an instance.
 static INSTANCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// A host instance-level command for the engine's instance, with the physical
+/// device `vkCreateDevice` ran against; `None` until both exist.
+pub(super) fn instance_fn(name: &CStr) -> Option<(*mut c_void, *mut c_void)> {
+    let inst = INSTANCE.load(std::sync::atomic::Ordering::Relaxed) as *mut c_void;
+    let phys = PHYSICAL_DEVICE.load(std::sync::atomic::Ordering::Relaxed) as *mut c_void;
+    if inst.is_null() || phys.is_null() {
+        return None;
+    }
+    // SAFETY: the host's getter with the engine's own instance.
+    let f = unsafe { (host()?.get_instance_proc_addr)(inst, name.as_ptr()) };
+    (!f.is_null()).then_some((f, phys))
+}
+
 extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_char) -> *mut c_void {
     if !instance.is_null() {
         INSTANCE.store(instance as usize, std::sync::atomic::Ordering::Relaxed);
@@ -492,6 +505,23 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
                 std::sync::atomic::Ordering::Relaxed,
             );
             vk_create_image as *const () as *mut c_void
+        }
+        // Counted for `RBXCRASH: OutOfMemoryGraphics`; see `vram.rs`.
+        b"vkAllocateMemory" => {
+            // SAFETY: as above.
+            super::vram::HOST_ALLOCATE.store(
+                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            super::vram::vk_allocate_memory as *const () as *mut c_void
+        }
+        b"vkFreeMemory" => {
+            // SAFETY: as above.
+            super::vram::HOST_FREE.store(
+                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            super::vram::vk_free_memory as *const () as *mut c_void
         }
         // Counted, not altered. A Vulkan session leaves every GLES counter at
         // zero, so without this the graphics report cannot tell "Vulkan is
@@ -638,6 +668,14 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
         b"vkCreateImage" => {
             HOST_CREATE_IMAGE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
             vk_create_image as *const () as *mut c_void
+        }
+        b"vkAllocateMemory" => {
+            super::vram::HOST_ALLOCATE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
+            super::vram::vk_allocate_memory as *const () as *mut c_void
+        }
+        b"vkFreeMemory" => {
+            super::vram::HOST_FREE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
+            super::vram::vk_free_memory as *const () as *mut c_void
         }
         _ => host(device, name),
     }

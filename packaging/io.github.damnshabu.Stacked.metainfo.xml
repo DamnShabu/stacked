@@ -124,6 +124,17 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.24.2" date="2026-12-11">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.2</url>
+      <description>
+        <p>
+          The log now says how much graphics memory Roblox holds, every 30
+          seconds, and prints the details if the driver refuses an
+          allocation. This is to find the cause of
+          "OutOfMemoryGraphics" crashes on NVIDIA.
+        </p>
+      </description>
+    </release>
     <release version="0.24.1" date="2026-12-08">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.1</url>
       <description>
