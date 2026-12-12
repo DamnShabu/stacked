@@ -124,6 +124,17 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.25.0" date="2026-12-12">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.25.0</url>
+      <description>
+        <p>
+          Joining a game from a link works on a signed-in profile again. In a
+          game Stacked now uses about 400 MB of memory instead of about
+          970 MB at the same frame rate, and a window in the background can be
+          capped to fewer frames.
+        </p>
+      </description>
+    </release>
     <release version="0.24.3" date="2026-12-11">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.24.3</url>
       <description>
