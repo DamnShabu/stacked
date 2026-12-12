@@ -829,6 +829,8 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     let (unfocused_fps, minimized_fps) = background_caps();
     let mut bg_cap: (Option<&'static str>, u64) = (None, 0);
     let mut minimized = false;
+    let mut joins_seen = 0u64;
+    let mut trim_at: Option<std::time::Instant> = None;
     let mut motion = false;
     // `touch-on`/`touch-off` and `look-on`/`look-off` isolate the two halves
     // `motion-on` drives together, to find which one the idle throttle
@@ -1406,6 +1408,19 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             };
             if super::input::keepalive_wanted(policy, observed, visible) {
                 super::input::idle_keepalive();
+            }
+            // One trim per game, once it has loaded: most of what a join
+            // allocates is touched once and never again, and the hitch the trim
+            // costs lands while the game is still settling. 941 MB -> ~450 MB in
+            // a game on 2.749.0.1427, at the same frame rate afterwards.
+            let joins = crate::game_log::JOINS.load(Ordering::Relaxed);
+            if joins != joins_seen {
+                joins_seen = joins;
+                trim_at = Some(std::time::Instant::now() + TRIM_AFTER_JOIN);
+            }
+            if trim_at.is_some_and(|t| t <= std::time::Instant::now()) {
+                trim_at = None;
+                super::hidden::trim_in_background("after joining");
             }
             // The same test `background_cap_for` makes, without needing a cap set.
             let now_minimized = visible == Some(false) && observed != Some(true);
@@ -2074,6 +2089,9 @@ fn health_line(drawn: u64, secs: f64, total: u64, pacing: Option<&str>) -> Strin
         pacing.map(|p| format!("; {p}")).unwrap_or_default(),
     )
 }
+
+/// How long after a join the memory trim runs: past the burst of loading.
+const TRIM_AFTER_JOIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn parse_fps_cap(raw: Option<&str>) -> u64 {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {

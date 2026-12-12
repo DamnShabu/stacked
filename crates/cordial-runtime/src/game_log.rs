@@ -368,6 +368,9 @@ static PRESENCE: Mutex<crate::bloxstrap_rpc::Presence> =
 /// core events are published from the same updates that write this, so the
 /// snapshot and the stream are one thing seen twice rather than two things
 /// that can disagree.
+/// Joins seen so far, for the pump's after-join memory trim.
+pub static JOINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 static STATE: Mutex<cordial_plugins::state::SessionState> =
     Mutex::new(cordial_plugins::state::SessionState {
         place_id: None,
@@ -494,6 +497,7 @@ pub fn poll() {
     for event in watcher.poll() {
         match event {
             Event::Joined { place_id, universe_id, user_id } => {
+                JOINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 println!(
                     "[cordial] game: joined place {place_id} (universe {universe_id}) as {user_id}"
                 );
