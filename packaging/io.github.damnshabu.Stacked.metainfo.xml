@@ -124,6 +124,17 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.0" date="2026-12-12">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.0</url>
+      <description>
+        <p>
+          No more half-second stutters about 30 seconds after joining a game.
+          On a Steam Deck, Tab opens the leaderboard. Gamepad buttons no longer
+          stick, X11 input no longer lags, and the home page grid no longer
+          overlaps on systems that write numbers with a decimal comma.
+        </p>
+      </description>
+    </release>
     <release version="0.25.0" date="2026-12-12">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.25.0</url>
       <description>
