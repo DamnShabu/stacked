@@ -1410,9 +1410,9 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 super::input::idle_keepalive();
             }
             // One trim per game, once it has loaded: most of what a join
-            // allocates is touched once and never again, and the hitch the trim
-            // costs lands while the game is still settling. 941 MB -> ~450 MB in
-            // a game on 2.749.0.1427, at the same frame rate afterwards.
+            // allocates is touched once and never again. Cold, not paged out:
+            // the game is on screen, and paging it out made it stutter on
+            // pages it still used (see `hidden::cool_in_background`).
             let joins = crate::game_log::JOINS.load(Ordering::Relaxed);
             if joins != joins_seen {
                 joins_seen = joins;
@@ -1420,7 +1420,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             }
             if trim_at.is_some_and(|t| t <= std::time::Instant::now()) {
                 trim_at = None;
-                super::hidden::trim_in_background("after joining");
+                super::hidden::cool_in_background("after joining");
             }
             // The same test `background_cap_for` makes, without needing a cap set.
             let now_minimized = visible == Some(false) && observed != Some(true);

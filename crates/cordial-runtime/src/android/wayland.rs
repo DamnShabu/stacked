@@ -1165,7 +1165,13 @@ pub struct WaylandWindow {
     /// GDK's `wl_pointer`, borrowed for pointer constraints and relative
     /// motion. GDK owns and destroys it; Cordial must never attach its core
     /// pointer listener to this object or release it.
-    capture_pointer: *mut c_void,
+    ///
+    /// Atomic because GDK releases it when the seat withdraws its pointer
+    /// capability (a mouse unplugged or asleep, a KVM switch) and makes a new
+    /// one when it returns; see [`WaylandWindow::gdk_pointer_changed`]. A lock
+    /// sent with the released one was a fatal protocol error, "invalid
+    /// arguments for zwp_pointer_constraints_v1.lock_pointer".
+    capture_pointer: std::sync::atomic::AtomicPtr<c_void>,
     #[allow(dead_code)]
     keyboard: *mut c_void,
     /// The seat's `wl_touch`, or null on a seat with no touchscreen.
@@ -1187,8 +1193,11 @@ pub struct WaylandWindow {
     /// for the process's life. It delivers `relative_motion` whenever the
     /// pointer has focus, lock or no lock; `dispatch_relative_motion` is what
     /// decides to act on it, so there is nothing to create and destroy per
-    /// lock.
-    relative_pointer: *mut c_void,
+    /// lock. Remade with `capture_pointer` when GDK replaces its pointer.
+    relative_pointer: std::sync::atomic::AtomicPtr<c_void>,
+    /// `zwp_relative_pointer_manager_v1`, or null; kept to remake
+    /// `relative_pointer` for a new GDK pointer.
+    relative_pointer_manager: *mut c_void,
     /// The live `zwp_locked_pointer_v1`, or null when the pointer is free.
     /// Destroying this object *is* the release — there is no "unlock" request
     /// — so this being null and the pointer being free are the same statement.
@@ -1543,7 +1552,6 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // probe has been running since startup.
     cordial_shell::gtk_renderer::settle();
     cordial_shell::host_window::init_wayland()?;
-    cordial_shell::splash::apply_deferred_locale();
     let host = cordial_shell::host_window::HostWindow::with_canvas(title, width as i32, height as i32);
 
     // Size and maximised state from the last session on this profile, applied
@@ -1894,46 +1902,30 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // that has stopped moving and reports nothing, which is worse than no lock
     // at all. So the constraints manager is only kept when the relative-pointer
     // manager is there too, and the pair is treated as one capability.
-    let relative_pointer = globals.relative_pointer_manager.and_then(|(name, ver)| {
-        let mgr = bind(name, 1, ver, &RELATIVE_POINTER_MANAGER_INTERFACE, "zwp_relative_pointer_manager_v1");
-        if mgr.is_null() || capture_pointer.is_null() {
-            return None;
-        }
-        // SAFETY: `mgr` is a live proxy and `capture_pointer` is GDK's live,
-        // borrowed pointer on this same connection. The argument list matches
-        // `get_relative_pointer`'s "no" signature.
-        let rp = unsafe {
-            (wl.marshal_flags)(
-                mgr,
-                RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER,
-                &RELATIVE_POINTER_INTERFACE,
-                1,
-                0,
-                std::ptr::null_mut::<c_void>(),
-                capture_pointer,
-            )
-        };
-        (!rp.is_null()).then_some(rp)
+    let relative_pointer_manager = globals.relative_pointer_manager.map_or(std::ptr::null_mut(), |(name, ver)| {
+        bind(name, 1, ver, &RELATIVE_POINTER_MANAGER_INTERFACE, "zwp_relative_pointer_manager_v1")
     });
-    let pointer_constraints = match (globals.pointer_constraints, relative_pointer) {
-        (Some((name, ver)), Some(_)) => {
+    let relative_pointer = new_relative_pointer(&wl, relative_pointer_manager, capture_pointer);
+    if capture_pointer.is_null() {
+        eprintln!(
+            "[android] wayland: GDK exposed no wl_pointer for its default seat; \
+             pointer capture waits for one rather than attaching a false lock to \
+             Cordial's secondary pointer"
+        );
+    }
+    // Bound on the manager pair alone, not on GDK having a pointer yet: a
+    // pointer that appears later (`gdk_pointer_changed`) can still be locked.
+    let pointer_constraints = match globals.pointer_constraints {
+        Some((name, ver)) if !relative_pointer_manager.is_null() => {
             bind(name, 1, ver, &POINTER_CONSTRAINTS_INTERFACE, "zwp_pointer_constraints_v1")
         }
         _ => {
-            if capture_pointer.is_null() {
-                eprintln!(
-                    "[android] wayland: GDK exposed no wl_pointer for its default seat; \
-                     pointer capture is disabled rather than attaching a false lock to \
-                     Cordial's secondary pointer"
-                );
-            } else {
-                eprintln!(
-                    "[android] wayland: this compositor advertises no \
-                     zwp_pointer_constraints_v1/zwp_relative_pointer_manager_v1 pair; \
-                     the pointer cannot be captured, so first person and camera drags \
-                     will let the cursor leave the window"
-                );
-            }
+            eprintln!(
+                "[android] wayland: this compositor advertises no \
+                 zwp_pointer_constraints_v1/zwp_relative_pointer_manager_v1 pair; \
+                 the pointer cannot be captured, so first person and camera drags \
+                 will let the cursor leave the window"
+            );
             std::ptr::null_mut()
         }
     };
@@ -1989,12 +1981,13 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         parent_surface,
         seat,
         pointer,
-        capture_pointer,
+        capture_pointer: std::sync::atomic::AtomicPtr::new(capture_pointer),
         keyboard,
         touch: std::sync::atomic::AtomicPtr::new(touch),
         text_input: text_input.unwrap_or(std::ptr::null_mut()),
         pointer_constraints,
-        relative_pointer: relative_pointer.unwrap_or(std::ptr::null_mut()),
+        relative_pointer: std::sync::atomic::AtomicPtr::new(relative_pointer),
+        relative_pointer_manager,
         locked_pointer: Mutex::new(std::ptr::null_mut()),
         confined_pointer: Mutex::new(std::ptr::null_mut()),
         lock_requested_at: Mutex::new(None),
@@ -2086,6 +2079,22 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         super::input::return_pressed(which);
     });
 
+    // GDK releases its `wl_pointer` when the seat loses its pointer and makes
+    // a new one when it returns; both are announced as seat device changes,
+    // after GDK has updated the pointer, on this (GTK's) thread.
+    // shortcut: a lock request racing on another thread between GDK's release
+    // and this handler can still name the old pointer; close it by moving
+    // lock requests onto the GTK thread if that crash is ever seen again.
+    use gtk4::prelude::{DisplayExt, SeatExt, WidgetExt as _};
+    if let Some(seat) = host.host.0.window().display().default_seat() {
+        let follow = |_: &gtk4::gdk::Seat, _: &gtk4::gdk::Device| {
+            let Some(w) = WINDOW.get() else { return };
+            w.gdk_pointer_changed(w.host.0.wl_pointer().unwrap_or(std::ptr::null_mut()));
+        };
+        seat.connect_device_added(follow);
+        seat.connect_device_removed(follow);
+    }
+
     // Listeners that dereference `current()` can only be installed now.
     unsafe {
         if !pointer.is_null() {
@@ -2115,9 +2124,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
             (host.wl.add_listener)(touch, &TOUCH_LISTENER as *const TouchListener as *const c_void, std::ptr::null_mut());
             println!("[android] wayland: the seat has a touchscreen; wl_touch bound");
         }
-        if !host.relative_pointer.is_null() {
+        if !relative_pointer.is_null() {
             (host.wl.add_listener)(
-                host.relative_pointer,
+                relative_pointer,
                 &RELATIVE_POINTER_LISTENER as *const RelativePointerListener as *const c_void,
                 std::ptr::null_mut(),
             );
@@ -3506,6 +3515,28 @@ impl WaylandWindow {
     }
 }
 
+/// A `zwp_relative_pointer_v1` for `pointer`, without a listener; null if
+/// either argument is.
+fn new_relative_pointer(wl: &WlClient, mgr: *mut c_void, pointer: *mut c_void) -> *mut c_void {
+    if mgr.is_null() || pointer.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `mgr` is a live proxy and `pointer` is GDK's live, borrowed
+    // pointer on this same connection. The argument list matches
+    // `get_relative_pointer`'s "no" signature.
+    unsafe {
+        (wl.marshal_flags)(
+            mgr,
+            RELATIVE_POINTER_MANAGER_GET_RELATIVE_POINTER,
+            &RELATIVE_POINTER_INTERFACE,
+            1,
+            0,
+            std::ptr::null_mut::<c_void>(),
+            pointer,
+        )
+    }
+}
+
 pub fn current() -> Option<&'static WaylandWindow> {
     WINDOW.get()
 }
@@ -4766,6 +4797,20 @@ fn on_hyprland() -> bool {
     )
 }
 
+/// Hyprland's minor version (`57` for 0.57.2), from `hyprctl version`.
+fn hyprland_minor_version() -> Option<u32> {
+    let out = std::process::Command::new("hyprctl").arg("version").output().ok()?;
+    parse_hyprland_minor(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The first `0.N` (optionally `v0.N`) token: "Hyprland 0.57.2 built from ..."
+/// or an older build's "Tag: v0.40.0".
+fn parse_hyprland_minor(text: &str) -> Option<u32> {
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .filter_map(|t| t.trim_start_matches('v').strip_prefix("0."))
+        .find_map(|rest| rest.split('.').next()?.parse().ok())
+}
+
 fn hyprland_from(current_desktop: &str, session_desktop: &str, has_signature: bool) -> bool {
     current_desktop.to_ascii_lowercase().contains("hyprland")
         || session_desktop.to_ascii_lowercase().contains("hyprland")
@@ -4928,10 +4973,6 @@ fn no_fullscreen_confine() -> bool {
 /// [`on_hyprland`], read once. Hyprland routes pointer focus differently
 /// enough to need its own answers -- see `confine_pointer`,
 /// `parent_is_canvas` and `constrain_toplevel`.
-fn is_hyprland() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(on_hyprland)
-}
 
 unsafe extern "C" fn relative_pointer_motion(
     _data: *mut c_void,
@@ -5369,7 +5410,10 @@ impl WaylandWindow {
         // a camera drag, and refusing them would strand first person.
         let chord = !engine_wants
             && !force_pointer_lock()
-            && chord_defeats_drag_lock(on_hyprland(), self.pointer_buttons.load(Ordering::Relaxed));
+            && chord_defeats_drag_lock(
+                on_hyprland() && Self::constrain_toplevel(),
+                self.pointer_buttons.load(Ordering::Relaxed),
+            );
         if chord && want && !held && super::input::trace_mouse() {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Ordering::Relaxed) {
@@ -5472,28 +5516,56 @@ impl WaylandWindow {
 ///
 /// Observed on Hyprland 0.56.2 by the reporter of #56: with the constraint on
 /// the toplevel the lock confirms and shift lock holds the cursor in the
-/// window, where before it walked out. The reasoning above came first and is
-/// left as it was written; the run is what settled it.
+/// window, where before it walked out.
+///
+/// **Hyprland 0.57 reversed it.** It merged subsurface constraints
+/// (`hyprwm/Hyprland#16311`) and `CPointerConstraintController::refresh` now
+/// reads the constraint strictly off the pointer-focused surface -- the canvas
+/// -- so a toplevel lock there is granted and never activates
+/// (luohoa97/cordial PR #166, read off Hyprland 0.57.2's source). So Hyprland
+/// is toplevel only below 0.57, asked of `hyprctl version`; when that cannot be
+/// read, current Hyprland (the canvas) is assumed.
 fn constrain_toplevel() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        match std::env::var("CORDIAL_POINTER_LOCK_SURFACE").as_deref() {
-            Ok("toplevel") => return true,
-            Ok("canvas") => return false,
-            _ => {}
-        }
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
-        let session = std::env::var("XDG_SESSION_DESKTOP").unwrap_or_default().to_ascii_lowercase();
-        let kde = desktop.contains("kde") || desktop.contains("plasma")
-            || session.contains("kde") || session.contains("plasma");
-        kde || on_hyprland()
+        Self::constrain_toplevel_from(
+            std::env::var("CORDIAL_POINTER_LOCK_SURFACE").ok().as_deref(),
+            &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+            &std::env::var("XDG_SESSION_DESKTOP").unwrap_or_default(),
+            on_hyprland() && hyprland_minor_version().is_some_and(|m| m < 57),
+        )
     })
+}
+
+/// The decision behind [`Self::constrain_toplevel`], without the environment.
+fn constrain_toplevel_from(
+    override_var: Option<&str>,
+    current_desktop: &str,
+    session_desktop: &str,
+    old_hyprland: bool,
+) -> bool {
+    match override_var {
+        Some("toplevel") => return true,
+        Some("canvas") => return false,
+        _ => {}
+    }
+    let desktop = current_desktop.to_ascii_lowercase();
+    let session = session_desktop.to_ascii_lowercase();
+    let kde = desktop.contains("kde") || desktop.contains("plasma")
+        || session.contains("kde") || session.contains("plasma");
+    kde || old_hyprland
 }
 
     fn lock_pointer(&self) {
         POINTER_LOCK_REQUESTED.store(true, Ordering::Release);
         let mut slot = self.locked_pointer.lock().unwrap_or_else(|e| e.into_inner());
         if !slot.is_null() {
+            return;
+        }
+        // No GDK pointer right now (the seat withdrew it), or no relative
+        // pointer to carry motion while locked: nothing valid to lock.
+        let capture_pointer = self.capture_pointer.load(Ordering::Acquire);
+        if capture_pointer.is_null() || self.relative_pointer.load(Ordering::Acquire).is_null() {
             return;
         }
         // **Which surface to constrain is compositor-dependent, and getting it
@@ -5553,7 +5625,7 @@ fn constrain_toplevel() -> bool {
                 0,
                 std::ptr::null_mut::<c_void>(),
                 target,
-                self.capture_pointer,
+                capture_pointer,
                 std::ptr::null_mut::<c_void>(),
                 POINTER_CONSTRAINT_LIFETIME_PERSISTENT,
             )
@@ -5592,6 +5664,41 @@ fn constrain_toplevel() -> bool {
     /// Without it the cursor reappears wherever it was when the lock was taken,
     /// which after a long camera drag is not where the person looking at the
     /// screen thinks it is.
+    /// GDK released its `wl_pointer` (the seat withdrew its pointer
+    /// capability) or made a new one. Everything made against the old one
+    /// goes with it, so no request can name a proxy GDK has already released;
+    /// the engine's next lock request takes a fresh lock on the new pointer.
+    fn gdk_pointer_changed(&self, new: *mut c_void) {
+        if self.capture_pointer.swap(new, Ordering::AcqRel) == new {
+            return;
+        }
+        self.release_pointer();
+        self.release_confine();
+        let old = self.relative_pointer.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        let rp = new_relative_pointer(&self.wl, self.relative_pointer_manager, new);
+        // SAFETY: `old` is our own relative-pointer proxy, destroyed with the
+        // flag its `type="destructor"` needs; `rp` is the proxy just made, with
+        // one listener slot per event its interface declares.
+        unsafe {
+            if !old.is_null() {
+                (self.wl.marshal_flags)(old, 0, std::ptr::null(), 1, WL_MARSHAL_FLAG_DESTROY);
+            }
+            if !rp.is_null() {
+                (self.wl.add_listener)(
+                    rp,
+                    &RELATIVE_POINTER_LISTENER as *const RelativePointerListener as *const c_void,
+                    std::ptr::null_mut(),
+                );
+            }
+            (self.wl.flush)(self.display);
+        }
+        self.relative_pointer.store(rp, Ordering::Release);
+        eprintln!(
+            "[android] wayland: GDK {} its wl_pointer; pointer capture follows it",
+            if new.is_null() { "released" } else { "made a new" }
+        );
+    }
+
     fn release_pointer(&self) {
         POINTER_LOCK_REQUESTED.store(false, Ordering::Release);
         let mut slot = self.locked_pointer.lock().unwrap_or_else(|e| e.into_inner());
@@ -5699,16 +5806,16 @@ fn constrain_toplevel() -> bool {
             self.locked_pointer.lock().unwrap_or_else(|e| e.into_inner()).is_null(),
             "confine requested over a live lock"
         );
-        // The toplevel on Hyprland as well as where the lock uses it. #56
-        // established that Hyprland never activates a constraint on the canvas
-        // subsurface -- the lock there is "never answered with `locked`" in ten
-        // runs of ten -- because pointer focus stays on the toplevel. A
-        // constraint on a surface that never has focus is a constraint that
-        // never applies, and the cursor walks onto the next monitor.
-        // Confinement can move there safely where the lock could not: it keeps
-        // absolute motion, and `parent_is_canvas` carries that motion to the
-        // engine while fullscreen. `INFERRED`: not run on Hyprland.
-        let on_toplevel = Self::constrain_toplevel() || is_hyprland();
+        let capture_pointer = self.capture_pointer.load(Ordering::Acquire);
+        if capture_pointer.is_null() {
+            return;
+        }
+        // The same surface the lock uses. #56 established that Hyprland below
+        // 0.57 never activates a constraint on the canvas subsurface; 0.57
+        // reads it only off the canvas (see `constrain_toplevel`), so
+        // confinement follows the lock's choice rather than always taking the
+        // toplevel on Hyprland. `INFERRED`: not run on Hyprland.
+        let on_toplevel = Self::constrain_toplevel();
         let target = if on_toplevel { self.parent_surface } else { self.surface };
         // SAFETY: `pointer_constraints` and the target surface are live
         // proxies, and `capture_pointer` is GDK's live borrowed pointer on this
@@ -5723,7 +5830,7 @@ fn constrain_toplevel() -> bool {
                 0,
                 std::ptr::null_mut::<c_void>(),
                 target,
-                self.capture_pointer,
+                capture_pointer,
                 std::ptr::null_mut::<c_void>(),
                 POINTER_CONSTRAINT_LIFETIME_PERSISTENT,
             )
@@ -5773,7 +5880,7 @@ fn constrain_toplevel() -> bool {
         }
         *slot = std::ptr::null_mut();
         drop(slot);
-        if Self::constrain_toplevel() || is_hyprland() {
+        if Self::constrain_toplevel() {
             self.parent_constraint_changed();
         }
         POINTER_CONFINE_ACTIVE.store(false, Ordering::Release);
@@ -5809,7 +5916,7 @@ fn constrain_toplevel() -> bool {
         let held = !self.locked_pointer.lock().unwrap_or_else(|e| e.into_inner()).is_null()
             && Self::constrain_toplevel()
             || !self.confined_pointer.lock().unwrap_or_else(|e| e.into_inner()).is_null()
-                && (Self::constrain_toplevel() || is_hyprland());
+                && Self::constrain_toplevel();
         self.host.0.set_pointer_constrained(held);
         // SAFETY: `parent_surface` is GTK's toplevel `wl_surface`, live for the
         // process's lifetime. `set_input_region`'s signature is "?o", so null
@@ -7891,6 +7998,20 @@ mod tests {
         assert!(hyprland_from("Hyprland", "", false));
         assert!(hyprland_from("", "hyprland", false));
         assert!(hyprland_from("sway", "", true), "the instance signature alone is enough");
+    }
+
+    #[test]
+    fn hyprland_057_locks_the_canvas_and_older_hyprland_the_toplevel() {
+        let f = WaylandWindow::constrain_toplevel_from;
+        assert!(!f(None, "Hyprland", "hyprland", false), "0.57+ or unknown: canvas");
+        assert!(f(None, "Hyprland", "hyprland", true), "below 0.57: toplevel");
+        assert!(!f(None, "GNOME", "gnome", false));
+        assert!(f(None, "", "plasma", false));
+        assert!(f(Some("toplevel"), "Hyprland", "hyprland", false));
+        assert!(!f(Some("canvas"), "KDE", "plasma", false));
+        assert_eq!(parse_hyprland_minor("Hyprland 0.57.2 built from branch main"), Some(57));
+        assert_eq!(parse_hyprland_minor("Hyprland, built from branch  at commit x.\nTag: v0.40.0"), Some(40));
+        assert_eq!(parse_hyprland_minor("garbage"), None);
     }
 
     /// The recentring and the release hint are KWin's. Everything that is not

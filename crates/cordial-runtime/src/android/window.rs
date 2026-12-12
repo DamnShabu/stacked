@@ -1406,12 +1406,15 @@ unsafe fn set_compositor_bypass(xlib: &Xlib, display: Display, window: Window, o
 // The design constraint is that this must never block: it runs inside
 // `looper::pump`'s own ~50ms-timeout loop, on the thread that also owns the
 // engine's message pump, so any call here that waits is a frame the engine
-// never gets to render. `XPending`/`XNextEvent` are what actually read queued
-// events, but calling either when nothing is queued risks a blocking read in
-// at least some libX11 builds. So every drain starts with a zero-timeout
-// `poll(2)` on Xlib's own connection fd (`XConnectionNumber`) — a pure
-// kernel-side check that can only return immediately — and only touches Xlib
-// at all when that says there is something to read.
+// never gets to render. Every drain starts with a zero-timeout `poll(2)` on
+// Xlib's own connection fd, and falls back to `XPending` when the socket is
+// empty. `XPending` is `XEventsQueued(QueuedAfterFlush)`, which reads only what
+// is already there and never blocks; only `XNextEvent` with nothing queued
+// does. The fallback is needed because an empty socket is not an empty queue:
+// another user of this connection (Mesa's Vulkan surface, INFERRED) can read
+// the socket through xcb and leave our events in xcb's queue, where neither
+// `poll` nor `XEventsQueued(QueuedAlready)` sees them. That was up to seconds
+// of key and mouse lag (luohoa97/cordial#167).
 
 /// The common prefix shared by `XKeyEvent`, `XButtonEvent` and `XMotionEvent`.
 ///
@@ -2016,7 +2019,8 @@ impl HostWindow {
         // SAFETY: `pfd` is a live array of length 1; a 0ms timeout makes this a
         // pure non-blocking check.
         let ready = unsafe { poll(&mut pfd as *mut PollFd as *mut c_void, 1, 0) };
-        if ready <= 0 {
+        // SAFETY: `self.display` is open; `XPending` does not block.
+        if ready <= 0 && unsafe { (self.xlib.pending)(self.display) } <= 0 {
             return;
         }
 

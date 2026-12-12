@@ -20,18 +20,11 @@
 //! it, with its own backend and renderer settings (`x11_editor`), and starting
 //! it earlier for a splash would decide those for it.
 //!
-//! **Two things have to happen before the splash can exist, and both are
-//! about it being the first GTK toplevel in the process.** GTK chooses its
+//! **The splash is the first GTK toplevel in the process.** GTK chooses its
 //! renderer once, from `GSK_RENDERER`, when the first surface is realised, so
 //! [`crate::gtk_renderer::settle`] runs first -- otherwise the splash would
-//! fix the renderer the probe exists to choose (issue #53). And `gtk_init`
-//! calls `setlocale(LC_ALL, "")`, which used to happen just before the
-//! engine's native code was initialised and now would happen before
-//! `libroblox.so` is even linked; the locale is put back to what it was here
-//! and [`apply_deferred_locale`] applies GTK's at the point it used to happen,
-//! so the engine's static initialisers and `JNI_OnLoad` run under the same
-//! locale as before. INFERRED that anything in them is locale-sensitive; the
-//! restore is there so that nobody has to find out.
+//! fix the renderer the probe exists to choose (issue #53). The locale is
+//! not GTK's to set: see `host_window::adopt_user_locale_keeping_c_numbers`.
 //!
 //! `CORDIAL_SPLASH=off` skips it, which is also the control for any claim
 //! that it changed how long a launch takes.
@@ -51,7 +44,6 @@ struct Splash {
 
 thread_local! {
     static SPLASH: std::cell::RefCell<Option<Splash>> = const { std::cell::RefCell::new(None) };
-    static DEFERRED_LOCALE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the environment asks for no splash.
@@ -72,14 +64,9 @@ pub fn show() {
         return;
     }
     crate::gtk_renderer::settle();
-    let before = current_locale();
     if let Err(e) = crate::host_window::init_wayland() {
         println!("  splash: skipped, no display ({e})");
         return;
-    }
-    if let Some(locale) = before {
-        restore_locale(&locale);
-        DEFERRED_LOCALE.with(|d| d.set(true));
     }
     let splash = build();
     splash.window.present();
@@ -112,34 +99,6 @@ pub fn finish() {
         splash.window.close();
         pump();
     }
-}
-
-/// Apply the locale `gtk_init` would have set, if [`show`] held it back.
-/// Called where GTK used to be initialised, before the engine's native code
-/// starts. See the module doc.
-pub fn apply_deferred_locale() {
-    if DEFERRED_LOCALE.with(|d| d.replace(false)) {
-        // SAFETY: on the main thread, at a point where GTK itself would have
-        // made this exact call before the splash existed.
-        unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
-    }
-}
-
-fn current_locale() -> Option<std::ffi::CString> {
-    // SAFETY: a query, with a null locale. The returned string is owned by
-    // libc and may be overwritten by the next call, so it is copied at once.
-    let p = unsafe { libc::setlocale(libc::LC_ALL, std::ptr::null()) };
-    if p.is_null() {
-        return None;
-    }
-    // SAFETY: non-null, and libc's locale strings are NUL-terminated.
-    Some(unsafe { std::ffi::CStr::from_ptr(p) }.to_owned())
-}
-
-fn restore_locale(locale: &std::ffi::CStr) {
-    // SAFETY: on the thread that just ran `gtk_init`, before anything else
-    // has read the locale it set.
-    unsafe { libc::setlocale(libc::LC_ALL, locale.as_ptr()) };
 }
 
 /// Let GTK draw what [`step`] changed. Bounded by both a count and a time,

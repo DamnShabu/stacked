@@ -237,7 +237,7 @@ the rest are for testing and troubleshooting.
 | `CORDIAL_NO_GAME_SEED=1` | Don't hand the engine pointer hovers while a game starts. They are there because movement keys were dead after a Play-button join without them ([movement-keys.md](analysis/movement-keys.md)). |
 | `CORDIAL_FPS_CAP=N` | The same as `fps_cap`. `0` is the engine's own target; unset follows the screen. |
 | `CORDIAL_UNFOCUSED_FPS=N` / `CORDIAL_MINIMIZED_FPS=N` | Cap Vulkan presents to `N` frames/s (`1`–`1000`) while unfocused or minimised. Unset or `0` leaves them uncapped. |
-| `CORDIAL_NO_TRIM=1` | Don't page the client's cold memory out to swap: 30 s after each join, and when the window is minimised or hidden. In a game it holds a client near 400 MB instead of about 970 MB at the same frame rate; each trim costs a short frame dip. Without swap or zram it does nothing. |
+| `CORDIAL_NO_TRIM=1` | Don't trim the client's memory. 30 s after each join its memory is marked cold (the first to go if RAM runs short, no stutter); when the window is minimised or hidden it is paged out to swap, which costs a short frame dip on return. Without swap or zram paging out does nothing. |
 | `CORDIAL_THEME=stacked\|system` | The same as `theme`. |
 | `CORDIAL_SPLASH=off` | Don't show the loading window while the client starts. Wayland only; X11 never shows it. |
 | `CORDIAL_PRESENT_MODE=…` | The same as `present_mode`, plus `uncapped` and `fifo-relaxed`. |

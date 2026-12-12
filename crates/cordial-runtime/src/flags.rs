@@ -473,7 +473,21 @@ fn data_dir() -> PathBuf {
 /// instrument; until somebody stands in it and reads YES, this entry is a
 /// reasoned guess and the paragraph above about measured-not-inferred applies
 /// to it as much as to anything else.
-const BUILTIN: &[(&str, &str)] = &[("FFlagUserLaunchedWithBloxstrap", "True")];
+///
+/// ## `FStringRenderTextureBudgetByRam` blanked, for `OutOfMemoryGraphics`
+///
+/// Roblox's AndroidApp document maps device RAM to a texture budget, which
+/// assumes a phone's shared memory. Cordial reports the desktop's MemTotal, so
+/// on a discrete card the engine fills VRAM to the driver's budget and dies on
+/// `vkAllocateMemory` (a user's log: heap0 6.7 of 8 GiB, three crashes).
+/// Sober ships exactly this override (`docs/analysis/flag-init.md` §11.9).
+/// **INFERRED, and an exception to the rule above, made deliberately:** it is
+/// copied from Sober and not measured here, because nobody on the project
+/// reproduces the crash. `flags.json` can put Roblox's value back.
+const BUILTIN: &[(&str, &str)] = &[
+    ("FFlagUserLaunchedWithBloxstrap", "True"),
+    ("FStringRenderTextureBudgetByRam", ""),
+];
 
 /// How hard to push the engine's own worker pools, as a choice rather than a
 /// default.
@@ -664,10 +678,32 @@ pub fn physical_cores() -> usize {
 }
 
 fn builtin_layer() -> Layer {
+    let deck = if on_steam_deck() { STEAM_DECK } else { &[] };
     Layer {
         source: Source::Builtin,
-        values: BUILTIN.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        values: BUILTIN.iter().chain(deck).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
     }
+}
+
+/// Tab and the leaderboard on a Steam Deck (Headcount #67).
+///
+/// Roblox's PlayerListController ignores Tab on what it calls a small touch
+/// device, and with these two on (both are in Roblox's PC and Android
+/// documents) a Small or Large display whose preferred input is a gamepad is
+/// one. A Deck always has its built-in pad, so Tab did nothing there; PS5
+/// players with a keyboard report the same. Off, the Deck gets the desktop
+/// player list, which Tab toggles. The cost is the console-style list a pad
+/// can navigate. INFERRED from the CoreScripts, not run on a Deck.
+const STEAM_DECK: &[(&str, &str)] = &[
+    ("FFlagAddNewPlayerListMobileFocusNav2", "False"),
+    ("FFlagEnableMobilePlayerListOnConsole", "False"),
+    ("FFlagEnableMobilePlayerListOnGamepad", "False"),
+];
+
+/// Valve's handheld: board "Jupiter" (LCD) or "Galileo" (OLED).
+fn on_steam_deck() -> bool {
+    let read = |f: &str| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).unwrap_or_default();
+    read("sys_vendor").trim() == "Valve" && matches!(read("product_name").trim(), "Jupiter" | "Galileo")
 }
 
 /// Every layer, in precedence order: Cordial's own defaults first so anything

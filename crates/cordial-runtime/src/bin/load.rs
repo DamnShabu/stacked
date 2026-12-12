@@ -1082,9 +1082,6 @@ fn display_frame_target() {
         println!("  refresh: no display to read a refresh rate from ({e})");
         return;
     }
-    // Where GTK set the locale before the splash existed; see
-    // `cordial_shell::splash`.
-    cordial_shell::splash::apply_deferred_locale();
     match cordial_runtime::refresh::frame_target(&refresh_outputs()) {
         Some(fps) => cordial_runtime::flags::set_display_frame_target(fps),
         None => println!("  refresh: no plausible refresh rate; the engine keeps its own frame target"),
@@ -1667,6 +1664,9 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--vulkan-probe") {
         return ExitCode::from(cordial_shell::vulkan_probe::run_probe_mode());
     }
+
+    // Before the engine has a thread; see the function's own doc.
+    cordial_shell::host_window::adopt_user_locale_keeping_c_numbers();
 
     // Desktop GPUs without ETC2 (RADV on this host) make the engine log
     // `ETC1 0 ETC2 0` where Sober, on the same card, logs `ETC1 1 ETC2 1` and

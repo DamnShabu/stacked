@@ -118,6 +118,22 @@ pub fn trim_in_background(why: &'static str) {
     });
 }
 
+/// The trim for a window that is still on screen: `MADV_COLD` instead of
+/// `MADV_PAGEOUT`. Paging a running game out to swap made it fault the pages
+/// it still uses back in from disk while being played, the half-second-plus
+/// stutters on a Steam Deck (Headcount #68). Cold pages stay resident and are
+/// only the first to go if memory actually runs short, so RSS does not drop
+/// until then, but nothing stalls.
+pub fn cool_in_background(why: &'static str) {
+    if std::env::var_os("CORDIAL_NO_TRIM").is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (_, bytes) = advise_anon(libc::MADV_COLD);
+        println!("[cordial] memory trim ({why}): marked up to {} MiB cold", bytes >> 20);
+    });
+}
+
 /// Whether the window is hidden by request.
 pub fn is_hidden() -> bool {
     HIDDEN.load(Ordering::Relaxed)
@@ -185,6 +201,10 @@ fn epoch() -> Instant {
 /// fault back in from swap or zram; with no swap the kernel cannot evict
 /// anonymous pages and this does nothing. Returns (regions, bytes) advised.
 pub fn page_out_anon() -> (usize, usize) {
+    advise_anon(libc::MADV_PAGEOUT)
+}
+
+fn advise_anon(advice: libc::c_int) -> (usize, usize) {
     let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return (0, 0) };
     let (mut regions, mut bytes) = (0, 0);
     for line in maps.lines() {
@@ -199,9 +219,9 @@ pub fn page_out_anon() -> (usize, usize) {
         let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) else {
             continue;
         };
-        // SAFETY: MADV_PAGEOUT only changes residency, never contents, of a
-        // range this process has mapped.
-        if unsafe { libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_PAGEOUT) } == 0 {
+        // SAFETY: MADV_PAGEOUT and MADV_COLD only change residency, never
+        // contents, of a range this process has mapped.
+        if unsafe { libc::madvise(a as *mut libc::c_void, b - a, advice) } == 0 {
             regions += 1;
             bytes += b - a;
         }

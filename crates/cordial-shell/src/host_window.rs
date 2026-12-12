@@ -169,6 +169,9 @@ pub fn init_wayland() -> Result<(), String> {
 }
 
 fn init_wayland_once() -> Result<(), String> {
+    // See `adopt_user_locale_keeping_c_numbers`: GTK would otherwise put the
+    // user's decimal separator back, with the engine already running.
+    gtk::disable_setlocale();
     if std::env::var("GDK_BACKEND").is_ok_and(|v| v != "wayland") {
         // SAFETY: `g_setenv` is not thread-safe against a concurrent
         // `getenv`, which is why the standard library marks its equivalent
@@ -192,6 +195,28 @@ fn init_wayland_once() -> Result<(), String> {
     }
     unmute_waylands_own_errors();
     Ok(())
+}
+
+/// Take the user's locale for everything except how numbers are written.
+///
+/// `libroblox.so` is built for bionic, whose locale is always C, but its number
+/// parsing and formatting resolve to glibc, which honours the process locale.
+/// On a session with a decimal comma (es_ES, fr_FR, ...) the engine's Home page
+/// laid its rows out too short and the game tiles overlapped
+/// (luohoa97/cordial#122, #170; fix from their PR #149, measured there with
+/// `LC_NUMERIC=C`). Which libc call the layout goes through is `INFERRED`.
+///
+/// Called once from `cordial-run`'s `main`, before the engine has a thread,
+/// because `setlocale` is not safe against one reading the locale; the GTK
+/// entry points disable their own `setlocale` so it is not undone later.
+/// Translations and `LC_CTYPE` stay the user's.
+pub fn adopt_user_locale_keeping_c_numbers() {
+    // SAFETY: NUL-terminated literals, and per the doc above this runs before
+    // any other thread exists.
+    unsafe {
+        libc::setlocale(libc::LC_ALL, c"".as_ptr());
+        libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+    }
 }
 
 /// Let libwayland's fatal messages reach the terminal again.
@@ -2608,6 +2633,16 @@ fn bar_sheet(title_bar: crate::title_bar::TitleBar) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A decimal comma reaching the engine overlapped the Home tiles; passes
+    /// trivially on a C-locale host, means something under e.g. fr_FR.
+    #[test]
+    fn numbers_stay_c_whatever_the_users_locale_says() {
+        adopt_user_locale_keeping_c_numbers();
+        // SAFETY: a query with a null name, of a category set just above.
+        let category = unsafe { std::ffi::CStr::from_ptr(libc::setlocale(libc::LC_NUMERIC, std::ptr::null())) };
+        assert_eq!(category.to_bytes(), b"C");
+    }
 
     /// The header bar is what makes the two coordinate spaces differ, so the
     /// numbers here are a real layout: a 1280x720 surface whose content starts
