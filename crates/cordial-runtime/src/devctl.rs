@@ -208,6 +208,10 @@ fn handle(line: &str) -> String {
     let num = |s: Option<&str>| s.and_then(|v| v.parse::<f32>().ok());
     match verb {
         "ping" => "ok".into(),
+        "trim" => {
+            let (n, b) = crate::android::hidden::page_out_anon();
+            format!("ok trim regions={n} mib={}", b >> 20)
+        }
         "info" => info_line(),
         "textbox" => textbox_line(),
         // Every input to the pointer-lock decision, including the engine's own

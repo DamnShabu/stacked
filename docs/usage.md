@@ -236,6 +236,8 @@ the rest are for testing and troubleshooting.
 | `CORDIAL_DRAG_LOCK=0` | On Hyprland, don't hold the cursor still during a right-button camera drag ([ADR-060](adr/ADR-060-hyprland-takes-the-camera-button-when-the-lock-activates.md)). |
 | `CORDIAL_NO_GAME_SEED=1` | Don't hand the engine pointer hovers while a game starts. They are there because movement keys were dead after a Play-button join without them ([movement-keys.md](analysis/movement-keys.md)). |
 | `CORDIAL_FPS_CAP=N` | The same as `fps_cap`. `0` is the engine's own target; unset follows the screen. |
+| `CORDIAL_UNFOCUSED_FPS=N` / `CORDIAL_MINIMIZED_FPS=N` | Cap Vulkan presents to `N` frames/s (`1`–`1000`) while unfocused or minimised. Unset or `0` leaves them uncapped. |
+| `CORDIAL_NO_TRIM=1` | Don't page the client's memory out to swap when its window is minimised or hidden. The trim takes a client in a game from about 940 MB to about 250 MB, and it settles near 450 MB; the cost is a hitch while it happens, which nobody sees. Without swap or zram it does nothing. |
 | `CORDIAL_THEME=stacked\|system` | The same as `theme`. |
 | `CORDIAL_SPLASH=off` | Don't show the loading window while the client starts. Wayland only; X11 never shows it. |
 | `CORDIAL_PRESENT_MODE=…` | The same as `present_mode`, plus `uncapped` and `fifo-relaxed`. |

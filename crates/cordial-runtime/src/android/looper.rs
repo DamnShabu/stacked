@@ -826,6 +826,9 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     // control for every measurement of what this gate saves: it restores the
     // unconditional keepalive in the same binary and the same session.
     let policy = super::input::throttle_policy();
+    let (unfocused_fps, minimized_fps) = background_caps();
+    let mut bg_cap: (Option<&'static str>, u64) = (None, 0);
+    let mut minimized = false;
     let mut motion = false;
     // `touch-on`/`touch-off` and `look-on`/`look-off` isolate the two halves
     // `motion-on` drives together, to find which one the idle throttle
@@ -1403,6 +1406,23 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             };
             if super::input::keepalive_wanted(policy, observed, visible) {
                 super::input::idle_keepalive();
+            }
+            // The same test `background_cap_for` makes, without needing a cap set.
+            let now_minimized = visible == Some(false) && observed != Some(true);
+            if now_minimized && !minimized {
+                super::hidden::trim_in_background("minimized");
+            }
+            minimized = now_minimized;
+            let next_bg_cap = background_cap_for(unfocused_fps, minimized_fps, observed, visible);
+            if next_bg_cap != bg_cap {
+                bg_cap = next_bg_cap;
+                super::hidden::set_background_cap(bg_cap.1);
+                match bg_cap {
+                    (Some(state), fps) => {
+                        println!("[cordial] background pacing: {state}, {fps} fps");
+                    }
+                    (None, _) => println!("[cordial] background pacing: off"),
+                }
             }
             // Gamepads, from the host's joydev nodes. **On unless
             // `CORDIAL_GAMEPAD=0`**, and a single `OnceLock` read when it is
@@ -2055,6 +2075,52 @@ fn health_line(drawn: u64, secs: f64, total: u64, pacing: Option<&str>) -> Strin
     )
 }
 
+fn parse_fps_cap(raw: Option<&str>) -> u64 {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    match s.parse::<u64>() {
+        Ok(n) if (1..=1000).contains(&n) => n,
+        _ => 0,
+    }
+}
+
+fn background_caps() -> (u64, u64) {
+    static CAPS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *CAPS.get_or_init(|| {
+        (
+            parse_fps_cap(std::env::var("CORDIAL_UNFOCUSED_FPS").ok().as_deref()),
+            parse_fps_cap(std::env::var("CORDIAL_MINIMIZED_FPS").ok().as_deref()),
+        )
+    })
+}
+
+/// Decide the background present cap for the current focus and visibility.
+/// Focused beats not-visible because mutter can leave `SUSPENDED` stuck on a
+/// focused window (see `input::keepalive_wanted`).
+fn background_cap_for(
+    unfocused_fps: u64,
+    minimized_fps: u64,
+    focused: Option<bool>,
+    visible: Option<bool>,
+) -> (Option<&'static str>, u64) {
+    if visible == Some(false) && focused != Some(true) {
+        if minimized_fps > 0 {
+            (Some("minimized"), minimized_fps)
+        } else {
+            (None, 0)
+        }
+    } else if focused == Some(false) {
+        if unfocused_fps > 0 {
+            (Some("unfocused"), unfocused_fps)
+        } else {
+            (None, 0)
+        }
+    } else {
+        (None, 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Only the tests close a descriptor, so the binding lives with them rather
@@ -2253,5 +2319,55 @@ mod tests {
         assert_eq!(looper_remove_fd(looper, fd), 1);
         // SAFETY: closing the descriptor this test opened.
         unsafe { close(fd) };
+    }
+
+    #[test]
+    fn parse_fps_cap_accepts_only_1_to_1000() {
+        assert_eq!(parse_fps_cap(None), 0);
+        assert_eq!(parse_fps_cap(Some("")), 0);
+        assert_eq!(parse_fps_cap(Some("   ")), 0);
+        assert_eq!(parse_fps_cap(Some("0")), 0);
+        assert_eq!(parse_fps_cap(Some("1")), 1);
+        assert_eq!(parse_fps_cap(Some(" 30 ")), 30);
+        assert_eq!(parse_fps_cap(Some("1000")), 1000);
+        assert_eq!(parse_fps_cap(Some("1001")), 0);
+        assert_eq!(parse_fps_cap(Some("-5")), 0);
+        assert_eq!(parse_fps_cap(Some("abc")), 0);
+    }
+
+    #[test]
+    fn background_cap_for_respects_focus_and_visibility() {
+        // Focused always wins, even if mutter left SUSPENDED (visible = Some(false)).
+        assert_eq!(background_cap_for(30, 5, Some(true), Some(true)), (None, 0));
+        assert_eq!(background_cap_for(30, 5, Some(true), Some(false)), (None, 0));
+        assert_eq!(background_cap_for(30, 5, Some(true), None), (None, 0));
+
+        // Minimised applies when visible == Some(false) and not focused.
+        assert_eq!(
+            background_cap_for(30, 5, Some(false), Some(false)),
+            (Some("minimized"), 5)
+        );
+        assert_eq!(
+            background_cap_for(30, 5, None, Some(false)),
+            (Some("minimized"), 5)
+        );
+
+        // Unfocused applies when focused == Some(false) and not minimised.
+        assert_eq!(
+            background_cap_for(30, 5, Some(false), Some(true)),
+            (Some("unfocused"), 30)
+        );
+        assert_eq!(
+            background_cap_for(30, 5, Some(false), None),
+            (Some("unfocused"), 30)
+        );
+
+        // Unknown state (e.g. X11) stays uncapped.
+        assert_eq!(background_cap_for(30, 5, None, Some(true)), (None, 0));
+        assert_eq!(background_cap_for(30, 5, None, None), (None, 0));
+
+        // Unconfigured (0) for a state leaves it uncapped.
+        assert_eq!(background_cap_for(0, 5, Some(false), Some(true)), (None, 0));
+        assert_eq!(background_cap_for(30, 0, Some(false), Some(false)), (None, 0));
     }
 }

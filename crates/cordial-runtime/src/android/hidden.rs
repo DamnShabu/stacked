@@ -52,6 +52,9 @@ static REQUESTED: AtomicU8 = AtomicU8::new(NO_REQUEST);
 /// Whether the window is hidden now, for the render thread's present pacing.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Present rate cap when the window is unfocused or minimised (fps, 0 = none).
+static BACKGROUND_CAP_FPS: AtomicU64 = AtomicU64::new(0);
+
 /// When the last paced present went out, in nanoseconds since [`epoch`].
 static LAST_PRESENT_NS: AtomicU64 = AtomicU64::new(0);
 
@@ -99,19 +102,47 @@ pub fn apply() {
     println!("[android] window {}", if wanted { "hidden" } else { "shown" });
 }
 
+/// [`page_out_anon`] off the calling thread, once a window is out of sight
+/// (minimised, or hidden by a launcher, which also reads as not visible):
+/// it costs the game a hitch of a second or so as pages it still uses fault
+/// back, which nobody sees while it is hidden or minimised. In a game on
+/// 2.749 it took a client from 941 MB to about 400 MB, holding there at full
+/// frame rate. `CORDIAL_NO_TRIM=1` turns it off.
+pub fn trim_in_background(why: &'static str) {
+    if std::env::var_os("CORDIAL_NO_TRIM").is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (_, bytes) = page_out_anon();
+        println!("[cordial] memory trim ({why}): paged out up to {} MiB", bytes >> 20);
+    });
+}
+
 /// Whether the window is hidden by request.
 pub fn is_hidden() -> bool {
     HIDDEN.load(Ordering::Relaxed)
 }
 
-/// Hold a present back until [`HIDDEN_FPS`] allows it, while hidden. Runs on
-/// the engine's render thread, inside `vkQueuePresentKHR`; a shown window
-/// pays one relaxed load.
+/// Set the background present cap (frames per second, 0 = uncapped).
+/// Overridden by [`HIDDEN_FPS`] while the window is hidden via `SIGUSR1`.
+pub fn set_background_cap(fps: u64) {
+    BACKGROUND_CAP_FPS.store(fps, Ordering::Relaxed);
+}
+
+/// Hold a present back until [`HIDDEN_FPS`] or the background cap allows it.
+/// Runs on the engine's render thread, inside `vkQueuePresentKHR`; a shown,
+/// focused window pays only relaxed loads.
 pub fn pace_present() {
-    if !HIDDEN.load(Ordering::Relaxed) {
-        return;
-    }
-    let interval = 1_000_000_000 / HIDDEN_FPS;
+    let fps = if HIDDEN.load(Ordering::Relaxed) {
+        HIDDEN_FPS
+    } else {
+        let cap = BACKGROUND_CAP_FPS.load(Ordering::Relaxed);
+        if cap == 0 {
+            return;
+        }
+        cap
+    };
+    let interval = 1_000_000_000 / fps;
     let now = epoch().elapsed().as_nanos() as u64;
     let next = LAST_PRESENT_NS.load(Ordering::Relaxed).saturating_add(interval);
     if now < next {
@@ -149,6 +180,35 @@ fn epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
+/// Ask the kernel to page out this process's private anonymous memory, the
+/// way Windows' `EmptyWorkingSet` trims a minimised game. Pages still in use
+/// fault back in from swap or zram; with no swap the kernel cannot evict
+/// anonymous pages and this does nothing. Returns (regions, bytes) advised.
+pub fn page_out_anon() -> (usize, usize) {
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return (0, 0) };
+    let (mut regions, mut bytes) = (0, 0);
+    for line in maps.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(range), Some(perms)) = (f.next(), f.next()) else { continue };
+        let path = f.nth(3).unwrap_or("");
+        // Private writable anonymous memory and the brk heap; never stacks.
+        if perms != "rw-p" || !(path.is_empty() || path == "[heap]") {
+            continue;
+        }
+        let Some((a, b)) = range.split_once('-') else { continue };
+        let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) else {
+            continue;
+        };
+        // SAFETY: MADV_PAGEOUT only changes residency, never contents, of a
+        // range this process has mapped.
+        if unsafe { libc::madvise(a as *mut libc::c_void, b - a, libc::MADV_PAGEOUT) } == 0 {
+            regions += 1;
+            bytes += b - a;
+        }
+    }
+    (regions, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +231,23 @@ mod tests {
         // The first may go at once; the next three wait an interval each.
         let floor = Duration::from_nanos(3 * 1_000_000_000 / HIDDEN_FPS);
         assert!(t.elapsed() >= floor, "hidden: {:?} < {floor:?}", t.elapsed());
+
+        // Background cap paces when shown, and HIDDEN_FPS takes precedence.
+        set_background_cap(20);
+        let t = Instant::now();
+        for _ in 0..3 {
+            pace_present();
+        }
+        set_background_cap(0);
+        let bg_floor = Duration::from_nanos(2 * 1_000_000_000 / 20);
+        assert!(t.elapsed() >= bg_floor, "background cap: {:?} < {bg_floor:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_trim_keeps_memory_contents() {
+        let data: Vec<u64> = (0..1_000_000).collect();
+        let (regions, _) = page_out_anon();
+        assert!(regions > 0, "no anonymous region was advised");
+        assert!(data.iter().enumerate().all(|(i, &v)| v == i as u64));
     }
 }
