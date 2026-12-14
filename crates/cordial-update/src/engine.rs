@@ -424,6 +424,131 @@ mod tests {
         assert!(!present(&dir));
         assert_eq!(installed_version(&dir), None);
     }
+
+    fn reference_scan<R: Read>(mut source: R) -> Option<String> {
+        let mut found: Option<String> = None;
+        let mut run: Vec<u8> = Vec::with_capacity(MAX_RUN + 1);
+        let mut overlong = false;
+        let mut buf = vec![0u8; 256 * 1024];
+
+        loop {
+            let n = match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => return None,
+            };
+            for &b in &buf[..n] {
+                if b.is_ascii_digit() || b == b'.' {
+                    if run.len() == MAX_RUN {
+                        overlong = true;
+                        run.clear();
+                    } else if !overlong {
+                        run.push(b);
+                    }
+                    continue;
+                }
+                if !overlong {
+                    if let Some(candidate) = reference_version_in_run(&run) {
+                        match &found {
+                            Some(previous) if *previous != candidate => return None,
+                            _ => found = Some(candidate),
+                        }
+                    }
+                }
+                run.clear();
+                overlong = false;
+            }
+        }
+        if !overlong {
+            if let Some(candidate) = reference_version_in_run(&run) {
+                match &found {
+                    Some(previous) if *previous != candidate => return None,
+                    _ => found = Some(candidate),
+                }
+            }
+        }
+        found
+    }
+
+    fn reference_version_in_run(run: &[u8]) -> Option<String> {
+        if run.len() < MIN_RUN || run.len() > MAX_RUN {
+            return None;
+        }
+        let text = std::str::from_utf8(run).ok()?;
+        let parts: Vec<&str> = text.split('.').collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        if !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())) {
+            return None;
+        }
+        (parts[0] == "2").then(|| text.to_string())
+    }
+
+    #[test]
+    fn scan_matches_reference_across_random_and_boundary_inputs() {
+        const ALPHABET: &[u8] = b"0123456789.2\0x";
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let check = |label: &str, data: &[u8]| {
+            let expected = reference_scan(data);
+            let actual = scan(data);
+            assert_eq!(actual, expected, "mismatch on {label} (len={})", data.len());
+        };
+
+        // Pseudo-random inputs across small and 256 KiB boundary-spanning lengths.
+        for case in 0..200 {
+            let len = match case % 4 {
+                0 => (next_u64() % 96) as usize,
+                1 => 256 * 1024 - 40 + (next_u64() % 80) as usize,
+                2 => 512 * 1024 - 32 + (next_u64() % 64) as usize,
+                _ => (next_u64() % 4096) as usize,
+            };
+            let mut buf = Vec::with_capacity(len);
+            for _ in 0..len {
+                buf.push(ALPHABET[(next_u64() as usize) % ALPHABET.len()]);
+            }
+            // Plant versions, OIDs, and overlong runs near buffer boundaries and ends.
+            if buf.len() >= 32 {
+                let target = if buf.len() > 256 * 1024 {
+                    256 * 1024 - 24 + (next_u64() as usize % 24)
+                } else {
+                    (next_u64() as usize) % (buf.len() - 24)
+                };
+                let planted: &[u8] = match case % 5 {
+                    0 => b"\02.734.0.917\0",
+                    1 => b"\02.16.840.1.101.3.4.2.1\0",
+                    2 => b"2.123456789012345678901\0",
+                    3 => b"92.734.0.917\0",
+                    _ => b"\02.738.0.1397x",
+                };
+                let end = (target + planted.len()).min(buf.len());
+                buf[target..end].copy_from_slice(&planted[..end - target]);
+            }
+            check(&format!("random-{case}"), &buf);
+        }
+
+        // Targeted boundary placements around 256 KiB (including `limit = filled - 21`).
+        for offset in (256 * 1024 - 32)..=(256 * 1024 + 8) {
+            for payload in [
+                &b"2.734.0.917"[..],
+                b"2.734.0.917\0",
+                b"02.734.0.917\0",
+                b"2.16.840.1.101.3.4.2.1\0",
+                b"2.00000000000000000000.2.734.0.917\0",
+            ] {
+                let mut buf = vec![b'\0'; offset + payload.len() + 16];
+                buf[offset..offset + payload.len()].copy_from_slice(payload);
+                check(&format!("boundary-{offset}"), &buf);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
