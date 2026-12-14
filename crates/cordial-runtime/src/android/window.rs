@@ -2015,10 +2015,15 @@ impl HostWindow {
             Some(ch) => ch.encode_utf8(&mut fallback_buf),
             None => std::str::from_utf8(&text[..n.max(0) as usize]).unwrap_or(""),
         };
+        // XLookupString text is Latin-1, whose byte is its code point; UTF-8
+        // (a multibyte locale) decodes to the character's, not its first byte.
         let unicode = match fallback {
             Some(ch) => ch as i32,
-            None if n > 0 => text[0] as i32,
-            None => 0,
+            None => match typed_text.chars().next() {
+                Some(c) => c as i32,
+                None if n > 0 => i32::from(text[0]),
+                None => 0,
+            },
         };
         let meta = android_meta_state(ev.state);
         let now = self.now_ms();

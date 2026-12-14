@@ -6649,8 +6649,16 @@ impl WaylandWindow {
                     meta &= !self_bit;
                 }
             }
-            let unicode = if n > 0 { text_buf[0] as i32 } else { 0 };
-            (keysym, unicode, n.max(0) as usize, text_buf, meta)
+            // xkb returns the length the text *needs*, which for a long
+            // keysym string exceeds the buffer (and its NUL): clamped, or the
+            // slice below panics. The code point is the first character's,
+            // not its first byte -- `é` is not 0xC3.
+            let text_len = (n.max(0) as usize).min(text_buf.len() - 1);
+            let unicode = std::str::from_utf8(&text_buf[..text_len])
+                .ok()
+                .and_then(|t| t.chars().next())
+                .map_or(0, |c| c as i32);
+            (keysym, unicode, text_len, text_buf, meta)
         };
 
         // **Escape is not special here any more, and that is the point.** It
