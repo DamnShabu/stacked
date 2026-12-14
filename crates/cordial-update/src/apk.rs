@@ -91,20 +91,14 @@ impl Default for Limits {
     /// around 115 MB of engine; these are well above that and well below
     /// anything that fills a disk before the refusal arrives.
     fn default() -> Self {
-        Limits {
-            max_entries: 200_000,
-            max_total_bytes: 4 * 1024 * 1024 * 1024,
-        }
+        Limits { max_entries: 200_000, max_total_bytes: 4 * 1024 * 1024 * 1024 }
     }
 }
 
 /// Why an archive was refused. Each of these is a name, not a skipped entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    NotAZip {
-        path: String,
-        why: String,
-    },
+    NotAZip { path: String, why: String },
     AbsolutePath(String),
     ParentTraversal(String),
     EscapesRoot(String),
@@ -113,35 +107,14 @@ pub enum Refusal {
     DeviceNode(String),
     Fifo(String),
     Socket(String),
-    UnsupportedEntry {
-        path: String,
-        mode: u32,
-    },
-    SetuidBit {
-        path: String,
-        mode: u32,
-    },
-    TooManyEntries {
-        limit: usize,
-    },
-    TooLarge {
-        limit: u64,
-    },
+    UnsupportedEntry { path: String, mode: u32 },
+    SetuidBit { path: String, mode: u32 },
+    TooManyEntries { limit: usize },
+    TooLarge { limit: u64 },
     /// The archive is well-formed and does not hold what was wanted.
-    NoSuchEntry {
-        path: String,
-        wanted: String,
-        entries: usize,
-    },
-    HashMismatch {
-        path: String,
-        expected: String,
-        actual: String,
-    },
-    Io {
-        path: String,
-        why: String,
-    },
+    NoSuchEntry { path: String, wanted: String, entries: usize },
+    HashMismatch { path: String, expected: String, actual: String },
+    Io { path: String, why: String },
 }
 
 impl fmt::Display for Refusal {
@@ -150,52 +123,25 @@ impl fmt::Display for Refusal {
             Refusal::NotAZip { path, why } => write!(f, "{path} is not a readable zip: {why}"),
             Refusal::AbsolutePath(p) => write!(f, "{p:?} is an absolute path"),
             Refusal::ParentTraversal(p) => write!(f, "{p:?} contains \"..\""),
-            Refusal::EscapesRoot(p) => write!(
-                f,
-                "{p:?} lands outside the directory it is being written to"
-            ),
+            Refusal::EscapesRoot(p) => write!(f, "{p:?} lands outside the directory it is being written to"),
             Refusal::EmptyPath => f.write_str("an entry has no path"),
-            Refusal::Symlink(p) => write!(
-                f,
-                "{p:?} is a symlink, and no archive Cordial unpacks may hold one"
-            ),
+            Refusal::Symlink(p) => write!(f, "{p:?} is a symlink, and no archive Cordial unpacks may hold one"),
             Refusal::DeviceNode(p) => write!(f, "{p:?} is a device node"),
             Refusal::Fifo(p) => write!(f, "{p:?} is a FIFO"),
             Refusal::Socket(p) => write!(f, "{p:?} is a socket"),
             Refusal::UnsupportedEntry { path, mode } => {
-                write!(
-                    f,
-                    "{path:?} carries mode {mode:o}, which is neither a file nor a directory"
-                )
+                write!(f, "{path:?} carries mode {mode:o}, which is neither a file nor a directory")
             }
             Refusal::SetuidBit { path, mode } => {
-                write!(
-                    f,
-                    "{path:?} carries mode {mode:o}, which is setuid or setgid"
-                )
+                write!(f, "{path:?} carries mode {mode:o}, which is setuid or setgid")
             }
-            Refusal::TooManyEntries { limit } => {
-                write!(f, "the archive holds more than {limit} entries")
-            }
-            Refusal::TooLarge { limit } => {
-                write!(f, "the archive unpacks to more than {limit} bytes")
-            }
-            Refusal::NoSuchEntry {
-                path,
-                wanted,
-                entries,
-            } => {
+            Refusal::TooManyEntries { limit } => write!(f, "the archive holds more than {limit} entries"),
+            Refusal::TooLarge { limit } => write!(f, "the archive unpacks to more than {limit} bytes"),
+            Refusal::NoSuchEntry { path, wanted, entries } => {
                 write!(f, "{path} has no {wanted} ({entries} entries were checked)")
             }
-            Refusal::HashMismatch {
-                path,
-                expected,
-                actual,
-            } => {
-                write!(
-                    f,
-                    "{path} hashes to {actual}, and it was expected to be {expected}"
-                )
+            Refusal::HashMismatch { path, expected, actual } => {
+                write!(f, "{path} hashes to {actual}, and it was expected to be {expected}")
             }
             Refusal::Io { path, why } => write!(f, "{path}: {why}"),
         }
@@ -214,25 +160,16 @@ pub struct Summary {
     pub declared_bytes: u64,
 }
 
-fn open_archive(
-    path: &Path,
-) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>, Refusal> {
-    let file = std::fs::File::open(path).map_err(|e| Refusal::Io {
-        path: path.display().to_string(),
-        why: e.to_string(),
-    })?;
+fn open_archive(path: &Path) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>, Refusal> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
     // APKs never have a prepended stub; the default ArchiveOffset::Detect scans
     // the entire file 1 KiB at a time when locating the central directory.
     let config = zip::read::Config {
         archive_offset: zip::read::ArchiveOffset::Known(0),
     };
-    let archive =
-        zip::ZipArchive::with_config(config, std::io::BufReader::new(file)).map_err(|e| {
-            Refusal::NotAZip {
-                path: path.display().to_string(),
-                why: e.to_string(),
-            }
-        })?;
+    let archive = zip::ZipArchive::with_config(config, std::io::BufReader::new(file))
+        .map_err(|e| Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() })?;
     if archive.offset() != 0 {
         return Err(Refusal::NotAZip {
             path: path.display().to_string(),
@@ -249,9 +186,7 @@ fn inspect_archive(
     wanted: Option<&str>,
 ) -> Result<(Summary, bool), Refusal> {
     if archive.len() > limits.max_entries {
-        return Err(Refusal::TooManyEntries {
-            limit: limits.max_entries,
-        });
+        return Err(Refusal::TooManyEntries { limit: limits.max_entries });
     }
 
     let mut declared = 0u64;
@@ -268,29 +203,17 @@ fn inspect_archive(
         check_path(&name)?;
         check_mode(
             &name,
-            declared_mode_raw(
-                entry.unix_mode(),
-                entry.system(),
-                entry.external_attributes(),
-            ),
+            declared_mode_raw(entry.unix_mode(), entry.system(), entry.external_attributes()),
         )?;
         if wanted.is_some_and(|w| name == w) {
             found_wanted = true;
         }
         declared = declared.saturating_add(entry.size());
         if declared > limits.max_total_bytes {
-            return Err(Refusal::TooLarge {
-                limit: limits.max_total_bytes,
-            });
+            return Err(Refusal::TooLarge { limit: limits.max_total_bytes });
         }
     }
-    Ok((
-        Summary {
-            entries: archive.len(),
-            declared_bytes: declared,
-        },
-        found_wanted,
-    ))
+    Ok((Summary { entries: archive.len(), declared_bytes: declared }, found_wanted))
 }
 
 /// Check `path` against every refusal, without writing anything.
@@ -368,11 +291,7 @@ pub fn extract_with(
     check_path(&name)?;
     check_mode(
         &name,
-        declared_mode_raw(
-            entry.unix_mode(),
-            entry.system(),
-            entry.external_attributes(),
-        ),
+        declared_mode_raw(entry.unix_mode(), entry.system(), entry.external_attributes()),
     )?;
 
     let leaf = Path::new(wanted)
@@ -380,10 +299,8 @@ pub fn extract_with(
         .and_then(|n| n.to_str())
         .ok_or(Refusal::EmptyPath)?
         .to_string();
-    std::fs::create_dir_all(into).map_err(|e| Refusal::Io {
-        path: into.display().to_string(),
-        why: e.to_string(),
-    })?;
+    std::fs::create_dir_all(into)
+        .map_err(|e| Refusal::Io { path: into.display().to_string(), why: e.to_string() })?;
     let partial = into.join(format!("{leaf}.partial"));
     let target = into.join(&leaf);
 
@@ -396,10 +313,7 @@ pub fn extract_with(
         .truncate(true)
         .mode(0o644)
         .open(&partial)
-        .map_err(|e| Refusal::Io {
-            path: partial.display().to_string(),
-            why: e.to_string(),
-        })?;
+        .map_err(|e| Refusal::Io { path: partial.display().to_string(), why: e.to_string() })?;
 
     let copied = copy_capped(&mut entry, &mut out, limits.max_total_bytes);
     drop(out);
@@ -410,10 +324,7 @@ pub fn extract_with(
 
     std::fs::rename(&partial, &target).map_err(|e| {
         let _ = std::fs::remove_file(&partial);
-        Refusal::Io {
-            path: target.display().to_string(),
-            why: e.to_string(),
-        }
+        Refusal::Io { path: target.display().to_string(), why: e.to_string() }
     })?;
     Ok(target)
 }
@@ -431,10 +342,8 @@ pub fn extract_verified(
     expected: Sha256Hash,
 ) -> Result<PathBuf, Refusal> {
     let path = extract(apk, wanted, into)?;
-    let bytes = std::fs::read(&path).map_err(|e| Refusal::Io {
-        path: path.display().to_string(),
-        why: e.to_string(),
-    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
     let actual = Sha256Hash::of(&bytes);
     if actual != expected {
         let _ = std::fs::remove_file(&path);
@@ -521,10 +430,7 @@ fn declared_mode_raw(
 fn check_mode(name: &str, mode: Option<u32>) -> Result<(), Refusal> {
     let Some(mode) = mode else { return Ok(()) };
     if mode & 0o6000 != 0 {
-        return Err(Refusal::SetuidBit {
-            path: name.to_string(),
-            mode,
-        });
+        return Err(Refusal::SetuidBit { path: name.to_string(), mode });
     }
     match mode & S_IFMT {
         S_IFLNK => Err(Refusal::Symlink(name.to_string())),
@@ -536,10 +442,7 @@ fn check_mode(name: &str, mode: Option<u32>) -> Result<(), Refusal> {
         // which several Android build tools produce. Anything else is a type
         // this does not know, and an unknown type is not a file.
         0 => Ok(()),
-        _ => Err(Refusal::UnsupportedEntry {
-            path: name.to_string(),
-            mode,
-        }),
+        _ => Err(Refusal::UnsupportedEntry { path: name.to_string(), mode }),
     }
 }
 
@@ -553,10 +456,9 @@ fn copy_capped(from: &mut impl Read, to: &mut impl Write, budget: u64) -> Result
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
     loop {
-        let n = from.read(&mut buf).map_err(|e| Refusal::Io {
-            path: "the archive entry".into(),
-            why: e.to_string(),
-        })?;
+        let n = from
+            .read(&mut buf)
+            .map_err(|e| Refusal::Io { path: "the archive entry".into(), why: e.to_string() })?;
         if n == 0 {
             return Ok(total);
         }
@@ -564,10 +466,8 @@ fn copy_capped(from: &mut impl Read, to: &mut impl Write, budget: u64) -> Result
         if total > budget {
             return Err(Refusal::TooLarge { limit: budget });
         }
-        to.write_all(&buf[..n]).map_err(|e| Refusal::Io {
-            path: "the extracted file".into(),
-            why: e.to_string(),
-        })?;
+        to.write_all(&buf[..n])
+            .map_err(|e| Refusal::Io { path: "the extracted file".into(), why: e.to_string() })?;
     }
 }
 
@@ -587,17 +487,11 @@ mod tests {
     /// An ordinary, honest APK-shaped archive.
     fn good_apk() -> Vec<u8> {
         build(|w| {
-            w.start_file(
-                "AndroidManifest.xml",
-                SimpleFileOptions::default().unix_permissions(0o644),
-            )
-            .unwrap();
+            w.start_file("AndroidManifest.xml", SimpleFileOptions::default().unix_permissions(0o644))
+                .unwrap();
             w.write_all(b"not really a manifest").unwrap();
-            w.start_file(
-                LIBRARY_IN_APK,
-                SimpleFileOptions::default().unix_permissions(0o644),
-            )
-            .unwrap();
+            w.start_file(LIBRARY_IN_APK, SimpleFileOptions::default().unix_permissions(0o644))
+                .unwrap();
             w.write_all(b"\x7fELF pretend this is the engine").unwrap();
         })
     }
@@ -636,8 +530,7 @@ mod tests {
         // Unix; without that the reader ignores the external attributes
         // entirely and the patch above would be invisible.
         let mut bytes = build(|w| {
-            w.start_file(name, SimpleFileOptions::default().unix_permissions(0o644))
-                .unwrap();
+            w.start_file(name, SimpleFileOptions::default().unix_permissions(0o644)).unwrap();
             w.write_all(b"x").unwrap();
         });
         set_first_mode(&mut bytes, mode);
@@ -659,10 +552,7 @@ mod tests {
         let into = apk.parent().unwrap().join("lib/x86_64");
         let out = extract(&apk, LIBRARY_IN_APK, &into).unwrap();
         assert_eq!(out, into.join("libroblox.so"));
-        assert_eq!(
-            std::fs::read(&out).unwrap(),
-            b"\x7fELF pretend this is the engine"
-        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"\x7fELF pretend this is the engine");
         assert!(!into.join("libroblox.so.partial").exists());
         use std::os::unix::fs::PermissionsExt;
         // A restrictive umask may remove read access for other users; that is
@@ -681,12 +571,8 @@ mod tests {
         let apk = written(
             "symlink",
             &build(|w| {
-                w.add_symlink(
-                    "lib/x86_64/libroblox.so",
-                    "AndroidManifest.xml",
-                    SimpleFileOptions::default(),
-                )
-                .unwrap();
+                w.add_symlink("lib/x86_64/libroblox.so", "AndroidManifest.xml", SimpleFileOptions::default())
+                    .unwrap();
             }),
         );
         assert!(matches!(
@@ -703,15 +589,11 @@ mod tests {
         let apk = written(
             "dotdot",
             &build(|w| {
-                w.start_file("../../etc/cron.d/evil", SimpleFileOptions::default())
-                    .unwrap();
+                w.start_file("../../etc/cron.d/evil", SimpleFileOptions::default()).unwrap();
                 w.write_all(b"x").unwrap();
             }),
         );
-        assert!(matches!(
-            inspect(&apk, Limits::default()),
-            Err(Refusal::ParentTraversal(_))
-        ));
+        assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::ParentTraversal(_))));
     }
 
     #[test]
@@ -719,25 +601,18 @@ mod tests {
         let apk = written(
             "absolute",
             &build(|w| {
-                w.start_file("/etc/passwd", SimpleFileOptions::default())
-                    .unwrap();
+                w.start_file("/etc/passwd", SimpleFileOptions::default()).unwrap();
                 w.write_all(b"x").unwrap();
             }),
         );
-        assert!(matches!(
-            inspect(&apk, Limits::default()),
-            Err(Refusal::AbsolutePath(_))
-        ));
+        assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::AbsolutePath(_))));
     }
 
     #[test]
     fn a_windows_separator_does_not_smuggle_a_traversal_past_the_check() {
         // `..\..\x` has one component on Unix and is a traversal on the system
         // that wrote it. Checking components alone would let this through.
-        assert!(matches!(
-            check_path(r"..\..\evil"),
-            Err(Refusal::ParentTraversal(_))
-        ));
+        assert!(matches!(check_path(r"..\..\evil"), Err(Refusal::ParentTraversal(_))));
         assert!(matches!(check_path(r"lib\x86_64\libroblox.so"), Ok(())));
     }
 
@@ -762,10 +637,7 @@ mod tests {
         for bits in [0o4755u32, 0o2755] {
             let apk = written("setuid", &archive_with_mode("helper", S_IFREG | bits));
             assert!(
-                matches!(
-                    inspect(&apk, Limits::default()),
-                    Err(Refusal::SetuidBit { .. })
-                ),
+                matches!(inspect(&apk, Limits::default()), Err(Refusal::SetuidBit { .. })),
                 "{bits:o}"
             );
         }
@@ -788,20 +660,13 @@ mod tests {
             "entries",
             &build(|w| {
                 for i in 0..40 {
-                    w.start_file(format!("f{i}"), SimpleFileOptions::default())
-                        .unwrap();
+                    w.start_file(format!("f{i}"), SimpleFileOptions::default()).unwrap();
                     w.write_all(b"x").unwrap();
                 }
             }),
         );
-        let limits = Limits {
-            max_entries: 8,
-            ..Limits::default()
-        };
-        assert_eq!(
-            inspect(&apk, limits),
-            Err(Refusal::TooManyEntries { limit: 8 })
-        );
+        let limits = Limits { max_entries: 8, ..Limits::default() };
+        assert_eq!(inspect(&apk, limits), Err(Refusal::TooManyEntries { limit: 8 }));
     }
 
     #[test]
@@ -811,23 +676,13 @@ mod tests {
         // size of what is being written.
         let payload = vec![0u8; 4 * 1024 * 1024];
         let bytes = build(|w| {
-            w.start_file("big.bin", SimpleFileOptions::default())
-                .unwrap();
+            w.start_file("big.bin", SimpleFileOptions::default()).unwrap();
             w.write_all(&payload).unwrap();
         });
-        assert!(
-            bytes.len() < 64 * 1024,
-            "the fixture is only interesting if it compresses well"
-        );
+        assert!(bytes.len() < 64 * 1024, "the fixture is only interesting if it compresses well");
         let apk = written("bomb", &bytes);
-        let limits = Limits {
-            max_total_bytes: 1024 * 1024,
-            ..Limits::default()
-        };
-        assert_eq!(
-            inspect(&apk, limits),
-            Err(Refusal::TooLarge { limit: 1024 * 1024 })
-        );
+        let limits = Limits { max_total_bytes: 1024 * 1024, ..Limits::default() };
+        assert_eq!(inspect(&apk, limits), Err(Refusal::TooLarge { limit: 1024 * 1024 }));
     }
 
     #[test]
@@ -835,16 +690,13 @@ mod tests {
         let apk = written(
             "noengine",
             &build(|w| {
-                w.start_file("AndroidManifest.xml", SimpleFileOptions::default())
-                    .unwrap();
+                w.start_file("AndroidManifest.xml", SimpleFileOptions::default()).unwrap();
                 w.write_all(b"x").unwrap();
             }),
         );
         let into = apk.parent().unwrap().join("out");
         match extract(&apk, LIBRARY_IN_APK, &into) {
-            Err(Refusal::NoSuchEntry {
-                wanted, entries, ..
-            }) => {
+            Err(Refusal::NoSuchEntry { wanted, entries, .. }) => {
                 assert_eq!(wanted, LIBRARY_IN_APK);
                 assert_eq!(entries, 1);
             }
@@ -856,10 +708,7 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_zip_is_refused_by_name() {
         let apk = written("notazip", b"this is not a zip");
-        assert!(matches!(
-            inspect(&apk, Limits::default()),
-            Err(Refusal::NotAZip { .. })
-        ));
+        assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::NotAZip { .. })));
     }
 
     #[test]
@@ -867,18 +716,12 @@ mod tests {
         let mut bytes = b"stub".to_vec();
         bytes.extend_from_slice(&good_apk());
         let apk = written("prepended", &bytes);
-        assert!(matches!(
-            inspect(&apk, Limits::default()),
-            Err(Refusal::NotAZip { .. })
-        ));
+        assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::NotAZip { .. })));
 
         let mut empty_bytes = b"stub".to_vec();
         empty_bytes.extend_from_slice(&build(|_| {}));
         let empty_apk = written("prepended-empty", &empty_bytes);
-        assert!(matches!(
-            inspect(&empty_apk, Limits::default()),
-            Err(Refusal::NotAZip { .. })
-        ));
+        assert!(matches!(inspect(&empty_apk, Limits::default()), Err(Refusal::NotAZip { .. })));
     }
 
     #[test]
@@ -890,42 +733,24 @@ mod tests {
         let apk = written(
             "mixed",
             &build(|w| {
-                w.start_file(
-                    LIBRARY_IN_APK,
-                    SimpleFileOptions::default().unix_permissions(0o644),
-                )
-                .unwrap();
+                w.start_file(LIBRARY_IN_APK, SimpleFileOptions::default().unix_permissions(0o644))
+                    .unwrap();
                 w.write_all(b"\x7fELF").unwrap();
-                w.add_symlink(
-                    "shortcut",
-                    "AndroidManifest.xml",
-                    SimpleFileOptions::default(),
-                )
-                .unwrap();
+                w.add_symlink("shortcut", "AndroidManifest.xml", SimpleFileOptions::default())
+                    .unwrap();
             }),
         );
         let into = apk.parent().unwrap().join("out");
-        assert!(matches!(
-            extract(&apk, LIBRARY_IN_APK, &into),
-            Err(Refusal::Symlink(_))
-        ));
-        assert!(
-            !into.join("libroblox.so").exists(),
-            "and nothing was written"
-        );
+        assert!(matches!(extract(&apk, LIBRARY_IN_APK, &into), Err(Refusal::Symlink(_))));
+        assert!(!into.join("libroblox.so").exists(), "and nothing was written");
     }
 
     #[test]
     fn a_verified_extraction_refuses_and_removes_a_mismatch() {
         let apk = written("verified", &good_apk());
         let into = apk.parent().unwrap().join("out");
-        let e = extract_verified(
-            &apk,
-            LIBRARY_IN_APK,
-            &into,
-            Sha256Hash::of(b"something else"),
-        )
-        .unwrap_err();
+        let e = extract_verified(&apk, LIBRARY_IN_APK, &into, Sha256Hash::of(b"something else"))
+            .unwrap_err();
         assert!(matches!(e, Refusal::HashMismatch { .. }), "{e}");
         assert!(!into.join("libroblox.so").exists());
 
