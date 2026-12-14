@@ -18,7 +18,8 @@
 //! its parent and comes back with it; and `wayland::window_closed` reads the
 //! surface going away as the window closing, which a hide therefore is not.
 //!
-//! While hidden, presents are paced to [`HIDDEN_FPS`]. Nothing is drawn to a
+//! While hidden, presents are paced to [`HIDDEN_FPS`], or to the launcher's
+//! minimised cap when that is lower. Nothing is drawn to a
 //! screen, but the engine would otherwise go on rendering at full rate for a
 //! window nobody can see. The visibility the keepalive gate reads also says
 //! "not visible", so the engine's own idle throttle is free to go lower still.
@@ -140,31 +141,65 @@ pub fn is_hidden() -> bool {
 }
 
 /// Set the background present cap (frames per second, 0 = uncapped).
-/// Overridden by [`HIDDEN_FPS`] while the window is hidden via `SIGUSR1`.
+/// While the window is hidden via `SIGUSR1` the lower of it and
+/// [`HIDDEN_FPS`] applies; see [`cap_fps`].
 pub fn set_background_cap(fps: u64) {
     BACKGROUND_CAP_FPS.store(fps, Ordering::Relaxed);
 }
 
-/// Hold a present back until [`HIDDEN_FPS`] or the background cap allows it.
+/// The present cap in force now, in frames per second, 0 for none.
+pub fn current_cap() -> u64 {
+    cap_fps(HIDDEN.load(Ordering::Relaxed), BACKGROUND_CAP_FPS.load(Ordering::Relaxed))
+}
+
+/// The cap for a window that is or is not hidden, under a background cap.
+///
+/// Hidden used to mean exactly [`HIDDEN_FPS`], whatever the launcher asked for
+/// a window out of sight, so a launcher's Hide drew ten frames a second where
+/// minimising the same window drew the one it had asked for (Headcount #66). A
+/// hidden window is also not visible, so the background cap is by then the
+/// launcher's minimised one: the lower of the two wins, and [`HIDDEN_FPS`]
+/// stays the ceiling when no cap was asked for.
+fn cap_fps(hidden: bool, background: u64) -> u64 {
+    match (hidden, background) {
+        (true, 0) => HIDDEN_FPS,
+        (true, b) => b.min(HIDDEN_FPS),
+        (false, b) => b,
+    }
+}
+
+/// When the next paced present may go, and the deadline to remember for it.
+///
+/// The deadline is remembered, not the moment the sleep returned. Measuring
+/// from the wake-up added each sleep's overshoot and the rest of the frame to
+/// every interval, so a 30 fps cap ran at 29.9 with a 33.4 ms median in a
+/// user's log, and the error grew with the cap. A present that is already late
+/// goes at once and starts a new cadence from now, so a stall is not repaid
+/// with a burst.
+fn next_slot(last: u64, now: u64, interval: u64) -> (u64, u64) {
+    let due = last.saturating_add(interval);
+    if last != 0 && now < due {
+        (due - now, due)
+    } else {
+        (0, now)
+    }
+}
+
+/// Hold a present back until the cap from [`current_cap`] allows it.
 /// Runs on the engine's render thread, inside `vkQueuePresentKHR`; a shown,
 /// focused window pays only relaxed loads.
 pub fn pace_present() {
-    let fps = if HIDDEN.load(Ordering::Relaxed) {
-        HIDDEN_FPS
-    } else {
-        let cap = BACKGROUND_CAP_FPS.load(Ordering::Relaxed);
-        if cap == 0 {
-            return;
-        }
-        cap
-    };
+    let fps = current_cap();
+    if fps == 0 {
+        return;
+    }
     let interval = 1_000_000_000 / fps;
     let now = epoch().elapsed().as_nanos() as u64;
-    let next = LAST_PRESENT_NS.load(Ordering::Relaxed).saturating_add(interval);
-    if now < next {
-        std::thread::sleep(Duration::from_nanos(next - now));
+    let (wait, slot) = next_slot(LAST_PRESENT_NS.load(Ordering::Relaxed), now, interval);
+    if wait > 0 {
+        std::thread::sleep(Duration::from_nanos(wait));
     }
-    LAST_PRESENT_NS.store(epoch().elapsed().as_nanos() as u64, Ordering::Relaxed);
+    LAST_PRESENT_NS.store(slot, Ordering::Relaxed);
 }
 
 /// Remove the state on the way out: from here on the handlers are of no use,
@@ -252,7 +287,7 @@ mod tests {
         let floor = Duration::from_nanos(3 * 1_000_000_000 / HIDDEN_FPS);
         assert!(t.elapsed() >= floor, "hidden: {:?} < {floor:?}", t.elapsed());
 
-        // Background cap paces when shown, and HIDDEN_FPS takes precedence.
+        // Background cap paces when shown.
         set_background_cap(20);
         let t = Instant::now();
         for _ in 0..3 {
@@ -261,6 +296,36 @@ mod tests {
         set_background_cap(0);
         let bg_floor = Duration::from_nanos(2 * 1_000_000_000 / 20);
         assert!(t.elapsed() >= bg_floor, "background cap: {:?} < {bg_floor:?}", t.elapsed());
+    }
+
+    #[test]
+    fn hidden_takes_the_lower_of_its_own_rate_and_the_launchers() {
+        assert_eq!(cap_fps(false, 0), 0, "shown and focused: never paced");
+        assert_eq!(cap_fps(false, 30), 30);
+        assert_eq!(cap_fps(true, 0), HIDDEN_FPS);
+        assert_eq!(cap_fps(true, 1), 1, "a launcher's minimised cap of 1 holds when hidden");
+        assert_eq!(cap_fps(true, 30), HIDDEN_FPS, "never faster than HIDDEN_FPS while hidden");
+    }
+
+    #[test]
+    fn the_cadence_does_not_drift_by_the_oversleep() {
+        let interval = 1_000_000_000 / 30;
+        // First present: nothing to wait for.
+        assert_eq!(next_slot(0, 5, interval), (0, 5));
+        // Early: wait out the remainder and remember the deadline itself.
+        let (wait, slot) = next_slot(1_000, 1_000 + interval / 2, interval);
+        assert_eq!((wait, slot), (interval - interval / 2, 1_000 + interval));
+        // A thousand frames each woken 100 us late still end on the exact
+        // cadence, because the next deadline is reckoned from the last one.
+        let (mut last, mut now) = (1u64, 1u64);
+        for _ in 0..1000 {
+            let (wait, slot) = next_slot(last, now, interval);
+            now += wait + 100_000;
+            last = slot;
+        }
+        assert_eq!(last, 1 + 1000 * interval);
+        // Late: go now and restart from here rather than bursting to catch up.
+        assert_eq!(next_slot(1_000, 1_000 + 3 * interval, interval), (0, 1_000 + 3 * interval));
     }
 
     #[test]
