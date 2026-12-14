@@ -312,7 +312,7 @@ struct DeviceFns {
 }
 
 macro_rules! load {
-    ($get:expr, $dev:expr, $name:literal) => {{
+    ($get:expr, $dev:expr, $name:literal, $ty:ty) => {{
         let n = concat!($name, "\0");
         let p = $get($dev, n.as_ptr() as *const std::ffi::c_char);
         if p.is_null() {
@@ -320,7 +320,7 @@ macro_rules! load {
         }
         // SAFETY: the loader returned a function for exactly this name, whose
         // signature is the one the Vulkan specification gives it.
-        unsafe { std::mem::transmute(p) }
+        unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
     }};
 }
 
@@ -386,8 +386,12 @@ pub fn frame_target(
         return Err("no swapchain has been created yet".into());
     }
 
-    let get_swapchain_images: extern "C" fn(u64, u64, *mut u32, *mut u64) -> i32 =
-        load!(gdpa, device, "vkGetSwapchainImagesKHR");
+    let get_swapchain_images = load!(
+        gdpa,
+        device,
+        "vkGetSwapchainImagesKHR",
+        extern "C" fn(u64, u64, *mut u32, *mut u64) -> i32
+    );
 
     // The image being presented, by index into the swapchain's own list.
     let mut count = 0u32;
@@ -496,24 +500,110 @@ impl Readback {
             return Err("no image to read".into());
         }
         let f = DeviceFns {
-            create_buffer: load!(gdpa, device, "vkCreateBuffer"),
-            get_buffer_memory_requirements: load!(gdpa, device, "vkGetBufferMemoryRequirements"),
-            allocate_memory: load!(gdpa, device, "vkAllocateMemory"),
-            bind_buffer_memory: load!(gdpa, device, "vkBindBufferMemory"),
-            create_command_pool: load!(gdpa, device, "vkCreateCommandPool"),
-            reset_command_pool: load!(gdpa, device, "vkResetCommandPool"),
-            allocate_command_buffers: load!(gdpa, device, "vkAllocateCommandBuffers"),
-            begin_command_buffer: load!(gdpa, device, "vkBeginCommandBuffer"),
-            cmd_pipeline_barrier: load!(gdpa, device, "vkCmdPipelineBarrier"),
-            cmd_copy_image_to_buffer: load!(gdpa, device, "vkCmdCopyImageToBuffer"),
-            end_command_buffer: load!(gdpa, device, "vkEndCommandBuffer"),
-            queue_submit: load!(gdpa, device, "vkQueueSubmit"),
-            queue_wait_idle: load!(gdpa, device, "vkQueueWaitIdle"),
-            map_memory: load!(gdpa, device, "vkMapMemory"),
-            unmap_memory: load!(gdpa, device, "vkUnmapMemory"),
-            destroy_buffer: load!(gdpa, device, "vkDestroyBuffer"),
-            free_memory: load!(gdpa, device, "vkFreeMemory"),
-            destroy_command_pool: load!(gdpa, device, "vkDestroyCommandPool"),
+            create_buffer: load!(
+                gdpa,
+                device,
+                "vkCreateBuffer",
+                extern "C" fn(u64, *const BufferCreateInfo, *const c_void, *mut u64) -> i32
+            ),
+            get_buffer_memory_requirements: load!(
+                gdpa,
+                device,
+                "vkGetBufferMemoryRequirements",
+                extern "C" fn(u64, u64, *mut MemoryRequirements)
+            ),
+            allocate_memory: load!(
+                gdpa,
+                device,
+                "vkAllocateMemory",
+                extern "C" fn(u64, *const MemoryAllocateInfo, *const c_void, *mut u64) -> i32
+            ),
+            bind_buffer_memory: load!(
+                gdpa,
+                device,
+                "vkBindBufferMemory",
+                extern "C" fn(u64, u64, u64, u64) -> i32
+            ),
+            create_command_pool: load!(
+                gdpa,
+                device,
+                "vkCreateCommandPool",
+                extern "C" fn(u64, *const CommandPoolCreateInfo, *const c_void, *mut u64) -> i32
+            ),
+            reset_command_pool: load!(
+                gdpa,
+                device,
+                "vkResetCommandPool",
+                extern "C" fn(u64, u64, u32) -> i32
+            ),
+            allocate_command_buffers: load!(
+                gdpa,
+                device,
+                "vkAllocateCommandBuffers",
+                extern "C" fn(u64, *const CommandBufferAllocateInfo, *mut u64) -> i32
+            ),
+            begin_command_buffer: load!(
+                gdpa,
+                device,
+                "vkBeginCommandBuffer",
+                extern "C" fn(u64, *const CommandBufferBeginInfo) -> i32
+            ),
+            cmd_pipeline_barrier: load!(
+                gdpa,
+                device,
+                "vkCmdPipelineBarrier",
+                extern "C" fn(
+                    u64,
+                    u32,
+                    u32,
+                    u32,
+                    u32,
+                    *const c_void,
+                    u32,
+                    *const c_void,
+                    u32,
+                    *const ImageMemoryBarrier,
+                )
+            ),
+            cmd_copy_image_to_buffer: load!(
+                gdpa,
+                device,
+                "vkCmdCopyImageToBuffer",
+                extern "C" fn(u64, u64, i32, u64, u32, *const BufferImageCopy)
+            ),
+            end_command_buffer: load!(gdpa, device, "vkEndCommandBuffer", extern "C" fn(u64) -> i32),
+            queue_submit: load!(
+                gdpa,
+                device,
+                "vkQueueSubmit",
+                extern "C" fn(u64, u32, *const SubmitInfo, u64) -> i32
+            ),
+            queue_wait_idle: load!(gdpa, device, "vkQueueWaitIdle", extern "C" fn(u64) -> i32),
+            map_memory: load!(
+                gdpa,
+                device,
+                "vkMapMemory",
+                extern "C" fn(u64, u64, u64, u64, u32, *mut *mut c_void) -> i32
+            ),
+            unmap_memory: load!(gdpa, device, "vkUnmapMemory", extern "C" fn(u64, u64)),
+            destroy_buffer: load!(
+                gdpa,
+                device,
+                "vkDestroyBuffer",
+                extern "C" fn(u64, u64, *const c_void)
+            ),
+            free_memory: load!(
+                gdpa,
+                device,
+                "vkFreeMemory",
+                extern "C" fn(u64, u64, *const c_void)
+            ),
+            destroy_command_pool: load!(
+                gdpa,
+                device,
+                "vkDestroyCommandPool",
+                extern "C" fn(u64, u64, *const c_void)
+            ),
         };
         let mut rb = Readback {
             f,
@@ -789,7 +879,7 @@ fn write_png(path: &str, width: u32, height: u32, pixels: &[u8], format: u32) ->
     for y in 0..height as usize {
         raw.push(0u8); // filter: none
         let row = &pixels[y * width as usize * 4..][..width as usize * 4];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             if bgra {
                 raw.extend_from_slice(&[px[2], px[1], px[0]]);
             } else {

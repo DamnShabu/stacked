@@ -1926,13 +1926,19 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(300));
         close_encoding(enc).unwrap();
+        // SAFETY: `cordial_record_tap_enable` takes an integer flag and updates atomic tap state.
         unsafe { cordial_record_tap_enable(0) };
         let bytes = std::fs::read(dir.join("out.raw.audio")).unwrap();
-        let got: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let got: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         // Find where the ramp starts (first non-zero left sample after zero), and
         // check a stretch of it sample for sample. The pump's linear interpolation
         // at an exact 1.0 step must reproduce the input.
-        let start = got.chunks_exact(2).position(|f| f[0] != 0.0 || f[1] != 0.0).expect("no sound arrived");
+        let start = got
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|f| f[0] != 0.0 || f[1] != 0.0)
+            .expect("no sound arrived");
         let mut matched = 0;
         for k in 0..4000usize {
             let f = &got[(start + k) * 2..(start + k) * 2 + 2];
@@ -2018,6 +2024,7 @@ mod tests {
         beeper.join().unwrap();
         drop(tx);
         close_encoding(enc).unwrap();
+        // SAFETY: `cordial_record_tap_enable` takes an integer flag and updates atomic tap state.
         unsafe { cordial_record_tap_enable(0) };
     }
 
@@ -2057,6 +2064,7 @@ mod tests {
             tx.send(vec![0u8; 320 * 180 * 4]).unwrap();
             std::thread::sleep(Duration::from_millis(33));
         }
+        // SAFETY: `cordial_audio_dev_tone` takes plain f64 scalars and starts a test output stream.
         assert_eq!(unsafe { cordial_audio_dev_tone(440.0, 0.03, 2.0) }, 0);
         while t0.elapsed() < Duration::from_millis(4500) {
             tx.send(vec![0u8; 320 * 180 * 4]).unwrap();
@@ -2064,6 +2072,7 @@ mod tests {
         }
         drop(tx);
         close_encoding(enc).unwrap();
+        // SAFETY: `cordial_record_tap_enable` takes an integer flag and updates atomic tap state.
         unsafe { cordial_record_tap_enable(0) };
     }
 }
