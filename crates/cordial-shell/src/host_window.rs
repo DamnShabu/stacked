@@ -1566,7 +1566,11 @@ impl HostWindow {
         // otherwise fight the user's own cursor on every pump tick.
         let target = buffer.iter_at_offset(overlay.caret_chars.max(0));
         if buffer.iter_at_mark(&buffer.get_insert()).offset() != target.offset() {
+            // Seeding, as the reseed above is: unguarded, the move echoed
+            // straight back to the engine as an edit of the user's own.
+            self.editor_multiline_seeding.set(true);
             buffer.place_cursor(&target);
+            self.editor_multiline_seeding.set(false);
         }
 
         // `multiline_placement` rather than the box's `(y, h)` inline: see its
@@ -2291,7 +2295,9 @@ impl HostWindow {
     /// back, which is right when the lowering was abandoned and wrong when it
     /// went ahead.
     pub fn disarm_present_probe(&self, revert: bool) {
-        if let Some(probe) = self.present_probe.borrow_mut().take() {
+        // Taken first: the borrow is released before GDK is called into.
+        let probe = self.present_probe.borrow_mut().take();
+        if let Some(probe) = probe {
             if let Some(clock) = self.window.frame_clock() {
                 clock.disconnect(probe.handler);
                 clock.end_updating();

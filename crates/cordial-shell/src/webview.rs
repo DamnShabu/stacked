@@ -250,6 +250,7 @@ static BRIDGE_SINK: std::sync::OnceLock<std::sync::Arc<BridgeSink>> = std::sync:
 struct CurrentDialogCell(std::cell::RefCell<Option<adw::Dialog>>);
 // SAFETY: see the doc comment above -- GTK-main-thread-only by construction.
 unsafe impl Send for CurrentDialogCell {}
+// SAFETY: as for Send above.
 unsafe impl Sync for CurrentDialogCell {}
 static CURRENT_DIALOG: CurrentDialogCell = CurrentDialogCell(std::cell::RefCell::new(None));
 
@@ -363,6 +364,16 @@ fn forward_script_message(
     value: &webkit6::javascriptcore::Value,
     handler: BridgeHandler,
 ) {
+    // Check the page's origin before serialising `value`, so a non-Roblox page
+    // cannot force the host to allocate a huge JSON/UTF-8 string only to be
+    // rejected afterwards.
+    let current_uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
+    let verdict = webview_policy::evaluate(&current_uri);
+    if let Err(reason) = webview_policy::bridge_message_acceptable(&verdict, 0) {
+        eprintln!("[webview] rejected a bridge message (host {}): {reason}", verdict.host);
+        return;
+    }
+
     // Match mocktail's two distinct handler contracts. executeRoblox posts an
     // object whose complete JSON representation is the command; RobloxWKHybrid
     // posts an envelope and the native receives only its string `command`.
@@ -396,8 +407,6 @@ fn forward_script_message(
         return;
     };
 
-    let current_uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
-    let verdict = webview_policy::evaluate(&current_uri);
     if let Err(reason) = webview_policy::bridge_message_acceptable(&verdict, command.len()) {
         eprintln!("[webview] rejected a bridge message (host {}): {reason}", verdict.host);
         return;
@@ -556,7 +565,7 @@ pub fn open(parent: &(impl IsA<gtk4::Widget> + Clone), request: &WindowRequest) 
     if !policy.allowed {
         eprintln!(
             "[webview] refused to open {} (scheme {}, host {})",
-            if request.url.len() > 120 { "a very long address" } else { &request.url },
+            webview_policy::loggable_path(&request.url),
             policy.scheme,
             policy.host,
         );
@@ -585,6 +594,12 @@ pub fn open(parent: &(impl IsA<gtk4::Widget> + Clone), request: &WindowRequest) 
     // (ADR-012's lock), so there is never a second window in this process for
     // one session to leak into.
     let network_session = webkit6::NetworkSession::new_ephemeral();
+    // The first load waits for the session cookie: add_cookie is an async
+    // call to the network process, and a load_uri issued straight after it
+    // could leave before the cookie is in the jar -- opening signed out.
+    // (settled, the load to run once it is)
+    type Gate = std::rc::Rc<std::cell::RefCell<(bool, Option<Box<dyn FnOnce()>>)>>;
+    let cookie_gate: Gate = std::rc::Rc::new(std::cell::RefCell::new((true, None)));
     if let Some(cookie_value) = &request.roblox_session_cookie {
         if let Some(cookie_manager) = network_session.cookie_manager() {
             let mut cookie =
@@ -594,9 +609,20 @@ pub fn open(parent: &(impl IsA<gtk4::Widget> + Clone), request: &WindowRequest) 
             // The callback reports failure only, and reports it as a fact
             // with no value in it -- the one thing worth knowing here is
             // whether the session made it into the view, never what it was.
-            cookie_manager.add_cookie(&cookie, gtk4::gio::Cancellable::NONE, |result| {
+            cookie_gate.borrow_mut().0 = false;
+            let gate = cookie_gate.clone();
+            cookie_manager.add_cookie(&cookie, gtk4::gio::Cancellable::NONE, move |result| {
                 if let Err(e) = result {
                     eprintln!("[webview] could not seed the session cookie: {e}");
+                }
+                // Loaded either way: signed out beats not at all.
+                let load = {
+                    let mut g = gate.borrow_mut();
+                    g.0 = true;
+                    g.1.take()
+                };
+                if let Some(load) = load {
+                    load();
                 }
             });
         }
@@ -959,7 +985,20 @@ pub fn open(parent: &(impl IsA<gtk4::Widget> + Clone), request: &WindowRequest) 
     dialog.set_content_height(700);
     dialog.set_title(&title);
 
-    view.load_uri(&request.url);
+    {
+        let mut g = cookie_gate.borrow_mut();
+        if g.0 {
+            drop(g);
+            view.load_uri(&request.url);
+        } else {
+            let (view, url) = (view.downgrade(), request.url.clone());
+            g.1 = Some(Box::new(move || {
+                if let Some(view) = view.upgrade() {
+                    view.load_uri(&url);
+                }
+            }));
+        }
+    }
     dialog.present(Some(parent));
 
     // Tracked for [`close_current`], and untracked again the moment this
@@ -1513,7 +1552,7 @@ fn register_bridge(user_content: &webkit6::UserContentManager) {
         &bridge_shim(),
         frames,
         webkit6::UserScriptInjectionTime::Start,
-        &[],
+        &["https://roblox.com/*", "https://*.roblox.com/*"],
         &[],
     ));
 }
@@ -1975,10 +2014,13 @@ fn create_popup_view(
     dialog.set_content_width(900);
     dialog.set_content_height(700);
 
+    // Weak, and the signal's own view rather than a clone: `dialog` holds
+    // `view` through `toolbar`, so strong captures here were a cycle that
+    // kept every closed popup and its web view alive.
     {
-        let dialog = dialog.clone();
-        let shown_view = view.clone();
-        view.connect_ready_to_show(move |_| {
+        let dialog = dialog.downgrade();
+        view.connect_ready_to_show(move |shown_view| {
+            let Some(dialog) = dialog.upgrade() else { return };
             let host =
                 webview_policy::evaluate(&shown_view.uri().map(|u| u.to_string()).unwrap_or_default())
                     .host;
@@ -1991,23 +2033,16 @@ fn create_popup_view(
     // Closing the dialog rather than leaving an unresponsive window up with
     // nothing left in it to show anything.
     {
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         // `AdwDialog::close` returns whether it accepted the request, which
         // `connect_close`'s own signature has no room for -- WebKit's `close`
         // signal wants a plain reaction, not a verdict.
         view.connect_close(move |_| {
-            let _ = dialog.close();
+            if let Some(dialog) = dialog.upgrade() {
+                let _ = dialog.close();
+            }
         });
     }
-
-    // **Untested: whether this leaks a closed popup.** `dialog` holds `view`
-    // (through `toolbar`), and `view`'s own signal connections above hold
-    // `dialog` back -- a reference cycle, if GTK's own teardown of a closed
-    // dialog does not break it by dropping the content widget (and with it
-    // the signal closures) before the cycle matters. This crate could not
-    // build to check, so it is written down rather than assumed away; a weak
-    // reference via `glib::clone!` would be the fix if a live run ever shows
-    // popup dialogs surviving their own closure.
     view
 }
 
