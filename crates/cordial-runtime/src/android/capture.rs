@@ -667,7 +667,11 @@ impl Readback {
             return Err("vkAllocateMemory failed".into());
         }
         rb.memory = memory;
-        (rb.f.bind_buffer_memory)(device, buffer, memory, 0);
+        // Unchecked, a failed bind left the copy below writing into a
+        // buffer with no memory behind it.
+        if (rb.f.bind_buffer_memory)(device, buffer, memory, 0) != VK_SUCCESS {
+            return Err("vkBindBufferMemory failed".into());
+        }
 
         let pool_ci = CommandPoolCreateInfo {
             s_type: ST_COMMAND_POOL_CREATE_INFO,
@@ -724,7 +728,9 @@ impl Readback {
         // again means resetting first. Without it the second frame's
         // `vkBeginCommandBuffer` is a use of a buffer the specification says is
         // invalid, which a driver is free to tolerate on the first run only.
-        (f.reset_command_pool)(self.device, self.pool, 0);
+        if (f.reset_command_pool)(self.device, self.pool, 0) != VK_SUCCESS {
+            return Err("vkResetCommandPool failed".into());
+        }
 
         let begin = CommandBufferBeginInfo {
             s_type: ST_COMMAND_BUFFER_BEGIN_INFO,
@@ -734,7 +740,9 @@ impl Readback {
             _pad2: 0,
             inheritance_info: std::ptr::null(),
         };
-        (f.begin_command_buffer)(cb, &begin);
+        if (f.begin_command_buffer)(cb, &begin) != VK_SUCCESS {
+            return Err("vkBeginCommandBuffer failed".into());
+        }
 
         // The image arrives in PRESENT_SRC because the engine has just finished
         // with it, and it must go back in PRESENT_SRC because the present that
@@ -810,7 +818,9 @@ impl Readback {
             1,
             &back,
         );
-        (f.end_command_buffer)(cb);
+        if (f.end_command_buffer)(cb) != VK_SUCCESS {
+            return Err("vkEndCommandBuffer failed".into());
+        }
 
         let submit = SubmitInfo {
             s_type: ST_SUBMIT_INFO,
@@ -830,7 +840,11 @@ impl Readback {
         if (f.queue_submit)(queue, 1, &submit, 0) != VK_SUCCESS {
             return Err("vkQueueSubmit failed".into());
         }
-        (f.queue_wait_idle)(queue);
+        // A lost device means the copy never finished: reading `mapped`
+        // then would hand back whatever was there before.
+        if (f.queue_wait_idle)(queue) != VK_SUCCESS {
+            return Err("vkQueueWaitIdle failed".into());
+        }
         // SAFETY: `mapped` is `size` bytes of host-coherent memory that this
         // value keeps mapped, and the copy above has completed because the
         // queue was waited on.
@@ -846,6 +860,10 @@ fn copy_to_png(
     path: &str,
 ) -> Result<String, String> {
     let (_, _, width, height) = t.rect;
+    // Before the copy, not after: the buffer is 4 bytes a pixel, and a wider
+    // format (an HDR swapchain) would be copied past its end. recording.rs
+    // checks in the same place.
+    is_bgra(t.format)?;
     let mut rb = Readback::new(t, gdpa, gpdmp, physical_device)?;
     let pixels = rb.read(t.queue, t)?;
     write_png(path, width, height, pixels, t.format).map(|_| format!("{path} {width}x{height}"))

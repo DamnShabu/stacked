@@ -433,6 +433,17 @@ pub(super) fn instance_fn(name: &CStr) -> Option<(*mut c_void, *mut c_void)> {
     (!f.is_null()).then_some((f, phys))
 }
 
+/// Record the host function behind an intercepted name, and hand back the
+/// shim. A null from the host (a query with no instance, an extension not
+/// enabled) must not wipe a pointer an earlier query resolved: the shims read
+/// these slots on every call. The shim is still returned, as before.
+fn hook(slot: &std::sync::atomic::AtomicUsize, host: *mut c_void, shim: *mut c_void) -> *mut c_void {
+    if !host.is_null() {
+        slot.store(host as usize, std::sync::atomic::Ordering::Relaxed);
+    }
+    shim
+}
+
 extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_char) -> *mut c_void {
     if !instance.is_null() {
         INSTANCE.store(instance as usize, std::sync::atomic::Ordering::Relaxed);
@@ -472,11 +483,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             // this function would not have been reached — see `vk_create_instance`),
             // and `name` is the NUL-terminated `bytes` this match already
             // matched on.
-            HOST_GET_FORMAT_PROPS.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_format_properties as *const () as *mut c_void
+            hook(&HOST_GET_FORMAT_PROPS, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_format_properties as *const () as *mut c_void)
         }
         // Counted, and altered only under the test-only `CORDIAL_FAKE_ETC2` --
         // see [`note_features`]. The feature booleans are where the engine's
@@ -484,40 +491,24 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // ETC2; ADR-042 measured only the per-format query, on a host that had it.
         b"vkGetPhysicalDeviceFeatures" => {
             // SAFETY: as for the format-properties arm above.
-            HOST_GET_FEATURES.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_features as *const () as *mut c_void
+            hook(&HOST_GET_FEATURES, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_features as *const () as *mut c_void)
         }
         b"vkGetPhysicalDeviceFeatures2" => {
             // SAFETY: as above.
-            HOST_GET_FEATURES2.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_features2 as *const () as *mut c_void
+            hook(&HOST_GET_FEATURES2, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_features2 as *const () as *mut c_void)
         }
         // The KHR alias gets its own slot: a loader may resolve one and not the
         // other, and sharing a slot would let a later null overwrite a good one.
         b"vkGetPhysicalDeviceFeatures2KHR" => {
             // SAFETY: as above.
-            HOST_GET_FEATURES2_KHR.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_features2_khr as *const () as *mut c_void
+            hook(&HOST_GET_FEATURES2_KHR, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_features2_khr as *const () as *mut c_void)
         }
         // Counted by format family and result, never altered. Peeled off here as
         // well as in `vk_get_device_proc_addr` for the reason given at
         // `vkCreateShaderModule` below.
         b"vkCreateImage" => {
             // SAFETY: as above.
-            HOST_CREATE_IMAGE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_create_image as *const () as *mut c_void
+            hook(&HOST_CREATE_IMAGE, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_create_image as *const () as *mut c_void)
         }
         // Counted, not altered. A Vulkan session leaves every GLES counter at
         // zero, so without this the graphics report cannot tell "Vulkan is
@@ -530,19 +521,11 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         b"vkGetDeviceProcAddr" => {
             // SAFETY: `h.get_instance_proc_addr` is the host loader's `vkGetInstanceProcAddr`,
             // `instance` is a live `VkInstance`, and `name` was verified non-null and NUL-terminated above.
-            HOST_GET_DEVICE_PROC_ADDR.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_device_proc_addr as *const () as *mut c_void
+            hook(&HOST_GET_DEVICE_PROC_ADDR, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_device_proc_addr as *const () as *mut c_void)
         }
         b"vkQueuePresentKHR" => {
             // SAFETY: as above.
-            HOST_QUEUE_PRESENT.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_queue_present_khr as *const () as *mut c_void
+            hook(&HOST_QUEUE_PRESENT, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_queue_present_khr as *const () as *mut c_void)
         }
         // Interposed for its *first argument* and nothing else. Asking the
         // driver which present modes a surface supports needs a
@@ -551,11 +534,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // association is recorded. See [`vk_create_device`].
         b"vkCreateDevice" => {
             // SAFETY: as above.
-            HOST_CREATE_DEVICE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_create_device as *const () as *mut c_void
+            hook(&HOST_CREATE_DEVICE, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_create_device as *const () as *mut c_void)
         }
         // A device-level command, normally fetched through
         // `vkGetDeviceProcAddr` and peeled off there. It is answered here too
@@ -566,20 +545,12 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // nothing" this file already has one comment about.
         b"vkCreateSwapchainKHR" => {
             // SAFETY: as above.
-            HOST_CREATE_SWAPCHAIN.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_create_swapchain_khr as *const () as *mut c_void
+            hook(&HOST_CREATE_SWAPCHAIN, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_create_swapchain_khr as *const () as *mut c_void)
         }
         // Roblox compatibility wrapper; see [`vk_acquire_next_image_khr`].
         b"vkAcquireNextImageKHR" => {
             // SAFETY: as above.
-            HOST_ACQUIRE_NEXT_IMAGE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_acquire_next_image_khr as *const () as *mut c_void
+            hook(&HOST_ACQUIRE_NEXT_IMAGE, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_acquire_next_image_khr as *const () as *mut c_void)
         }
         // Counted, not altered — same reasoning as `vkGetPhysicalDeviceFormatProperties`
         // above: a shader-compile count next to the TM1/TM2 choice is the
@@ -592,22 +563,14 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         b"vkCreateShaderModule" => {
             // SAFETY: see the identical call in the `vkGetPhysicalDeviceFormatProperties`
             // arm above.
-            HOST_CREATE_SHADER_MODULE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_create_shader_module as *const () as *mut c_void
+            hook(&HOST_CREATE_SHADER_MODULE, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_create_shader_module as *const () as *mut c_void)
         }
         // Forwarded untouched on every GPU but NVIDIA's, and asked again on
         // NVIDIA's when it fails in the way hybrid laptops have been reported
         // to fail it -- see [`vk_get_physical_device_surface_present_modes_khr`].
         b"vkGetPhysicalDeviceSurfacePresentModesKHR" => {
             // SAFETY: as above.
-            HOST_GET_PRESENT_MODES.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_surface_present_modes_khr as *const () as *mut c_void
+            hook(&HOST_GET_PRESENT_MODES, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_surface_present_modes_khr as *const () as *mut c_void)
         }
         // `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`'s result is patched, not
         // just forwarded — see [`vk_get_physical_device_surface_capabilities_khr`]
@@ -620,11 +583,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // (and 653 to `vkAcquireNextImageKHR`) on X11 in the same window.
         b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => {
             // SAFETY: as above.
-            HOST_GET_SURFACE_CAPS.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_surface_capabilities_khr as *const () as *mut c_void
+            hook(&HOST_GET_SURFACE_CAPS, unsafe { (h.get_instance_proc_addr)(instance, name) }, vk_get_physical_device_surface_capabilities_khr as *const () as *mut c_void)
         }
         // Every other name — `vkCreateDevice`, every `vkCmd*`, everything a real
         // `VkInstance` answers for once one exists — is exactly what the host
@@ -663,28 +622,23 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
     // SAFETY: Vulkan's contract is a NUL-terminated name.
     let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
     match bytes {
+        // Itself, as the spec requires: the host's own vkGetDeviceProcAddr,
+        // handed back here, would load device functions past every hook below.
+        b"vkGetDeviceProcAddr" => vk_get_device_proc_addr as *const () as *mut c_void,
         b"vkQueuePresentKHR" => {
-            HOST_QUEUE_PRESENT.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            vk_queue_present_khr as *const () as *mut c_void
+            hook(&HOST_QUEUE_PRESENT, host(device, name), vk_queue_present_khr as *const () as *mut c_void)
         }
         b"vkCreateSwapchainKHR" => {
-            HOST_CREATE_SWAPCHAIN
-                .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            vk_create_swapchain_khr as *const () as *mut c_void
+            hook(&HOST_CREATE_SWAPCHAIN, host(device, name), vk_create_swapchain_khr as *const () as *mut c_void)
         }
         b"vkAcquireNextImageKHR" => {
-            HOST_ACQUIRE_NEXT_IMAGE
-                .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            vk_acquire_next_image_khr as *const () as *mut c_void
+            hook(&HOST_ACQUIRE_NEXT_IMAGE, host(device, name), vk_acquire_next_image_khr as *const () as *mut c_void)
         }
         b"vkCreateShaderModule" => {
-            HOST_CREATE_SHADER_MODULE
-                .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            vk_create_shader_module as *const () as *mut c_void
+            hook(&HOST_CREATE_SHADER_MODULE, host(device, name), vk_create_shader_module as *const () as *mut c_void)
         }
         b"vkCreateImage" => {
-            HOST_CREATE_IMAGE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            vk_create_image as *const () as *mut c_void
+            hook(&HOST_CREATE_IMAGE, host(device, name), vk_create_image as *const () as *mut c_void)
         }
         _ => super::vram::interpose(bytes, || host(device, name)).unwrap_or_else(|| host(device, name)),
     }
@@ -789,7 +743,8 @@ extern "C" fn vk_queue_present_khr(queue: *mut c_void, info: *const c_void) -> i
     crate::android::frame_pacing::record_present();
     let f = HOST_QUEUE_PRESENT.load(std::sync::atomic::Ordering::Relaxed);
     if f == 0 {
-        return 0;
+        // Nothing was presented: VK_SUCCESS here was a stub that lied.
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
     // A capture, if one was asked for, before the frame goes anywhere.
     //
@@ -1084,9 +1039,11 @@ extern "C" fn vk_create_device(
     // is null or a valid 220-byte `VkPhysicalDeviceFeatures`; both are copied
     // into locals that outlive the call.
     unsafe {
-        let mut info = [0u8; 72];
-        std::ptr::copy_nonoverlapping(create_info as *const u8, info.as_mut_ptr(), 72);
-        let slot = info.as_mut_ptr().add(DEVICE_CREATE_INFO_ENABLED_FEATURES) as *mut *const u8;
+        // u64s, not u8s: this goes to the driver as a VkDeviceCreateInfo,
+        // whose pointers need 8-byte alignment.
+        let mut info = [0u64; 9];
+        std::ptr::copy_nonoverlapping(create_info as *const u8, info.as_mut_ptr() as *mut u8, 72);
+        let slot = (info.as_mut_ptr() as *mut u8).add(DEVICE_CREATE_INFO_ENABLED_FEATURES) as *mut *const u8;
         let enabled = std::ptr::read_unaligned(slot);
         let mut features = [0u32; 55];
         let asked = if enabled.is_null() {
@@ -1747,6 +1704,8 @@ extern "C" fn vk_get_physical_device_surface_present_modes_khr(
         || {
             // Test-only: fail the call ourselves while the counter lasts, so the
             // schedule can be watched on a driver that never fails it.
+            // Renamed `try_update` in newer Rust; that is past the workspace's rust-version.
+            #[allow(deprecated)]
             let took = injected.fetch_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
@@ -1983,6 +1942,9 @@ extern "C" fn vk_get_physical_device_format_properties(
     // SAFETY: resolved from the host loader for exactly this name.
     let f: Fn_ = unsafe { std::mem::transmute(f) };
     f(physical_device, format, out);
+    if out.is_null() {
+        return;
+    }
 
     let family = format_family(format);
     if (family == "etc2" || family == "astc") && mask_mobile_texture_formats() {
@@ -2280,7 +2242,9 @@ extern "C" fn vk_get_physical_device_surface_capabilities_khr(
             // practice (1x1..16384x16384 observed), but a substitution that
             // could itself hand back an out-of-range extent would just move
             // this bug rather than fix it.
-            let clamp = |v: i32, lo: u32, hi: u32| (v.max(0) as u32).clamp(lo, hi);
+            // Not `clamp`: it panics -- an abort, inside extern "C" -- if a
+            // driver ever reports a minimum above its maximum.
+            let clamp = |v: i32, lo: u32, hi: u32| (v.max(0) as u32).max(lo).min(hi.max(lo));
             let raw = (
                 clamp(width, caps.min_image_extent.width, caps.max_image_extent.width),
                 clamp(height, caps.min_image_extent.height, caps.max_image_extent.height),
@@ -2291,7 +2255,7 @@ extern "C" fn vk_get_physical_device_surface_capabilities_khr(
             // second); holding all of them back until the pointer paused left
             // an interactive drag showing the old size.
             let settled = {
-                let mut guard = RESIZE_SETTLE_STATE.lock().unwrap();
+                let mut guard = RESIZE_SETTLE_STATE.lock().unwrap_or_else(|e| e.into_inner());
                 let (reported, next) = settle_resize_extent(*guard, raw, std::time::Instant::now(), resize_max_lag());
                 *guard = Some(next);
                 reported
