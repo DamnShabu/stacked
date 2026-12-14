@@ -124,6 +124,16 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.1" date="2026-12-14">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.1</url>
+      <description>
+        <p>
+          No more RBXCRASH: OutOfMemoryGraphics when the game fills the video
+          card. Like Windows, the extra now goes to system memory, so the game
+          slows down instead of closing.
+        </p>
+      </description>
+    </release>
     <release version="0.26.0" date="2026-12-12">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.0</url>
       <description>
