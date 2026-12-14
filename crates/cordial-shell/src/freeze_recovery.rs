@@ -343,28 +343,52 @@ impl Supervisor {
 ///
 /// Refuses a pid that is not `cordial-run`, next to the `kill` rather than at
 /// the call site, for the same reason `profile::Holder::ask_to_stop` does.
-pub fn terminate(pid: u32) -> Result<(), String> {
-    signal(pid, libc::SIGTERM)
+pub fn terminate(pid: u32, pidfd: Option<&std::os::fd::OwnedFd>) -> Result<(), String> {
+    signal(pid, pidfd, libc::SIGTERM)
 }
 
 /// The escalation, for a frozen engine that ignores `SIGTERM`. A start that
 /// froze before it loaded a game has nothing worth a graceful shutdown.
-pub fn kill(pid: u32) -> Result<(), String> {
-    signal(pid, libc::SIGKILL)
+pub fn kill(pid: u32, pidfd: Option<&std::os::fd::OwnedFd>) -> Result<(), String> {
+    signal(pid, pidfd, libc::SIGKILL)
 }
 
-fn signal(pid: u32, sig: libc::c_int) -> Result<(), String> {
+/// A pidfd for `pid`, taken while it is certainly still the client: the shell
+/// reaps it in `wait`, and a bare pid signalled after that may name a
+/// process that has since taken the number -- another profile's
+/// cordial-run, which the name check below would let through.
+pub fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: pidfd_open takes a pid and flags and returns a new fd or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    // SAFETY: a non-negative return is a descriptor this process now owns.
+    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+}
+
+fn signal(pid: u32, pidfd: Option<&std::os::fd::OwnedFd>, sig: libc::c_int) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|e| format!("process {pid}: {e}"))?;
-    if exe.file_name().and_then(|n| n.to_str()) != Some("cordial-run") {
+    // A binary replaced on disk while it runs reads back as "cordial-run (deleted)".
+    let name = exe.file_name().and_then(|n| n.to_str()).map(|n| n.trim_end_matches(" (deleted)"));
+    if name != Some("cordial-run") {
         return Err(format!("process {pid} is not cordial-run ({}), so it was left alone", exe.display()));
     }
-    // SAFETY: `kill` with a signal number is safe for any pid; the worst case
-    // is ESRCH, the process having exited already.
-    if unsafe { libc::kill(pid as libc::pid_t, sig) } != 0 {
+    let sent = match pidfd {
+        // SAFETY: a live pidfd, a signal number, no siginfo, no flags.
+        Some(fd) => unsafe {
+            libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), sig, std::ptr::null::<u8>(), 0)
+        },
+        // SAFETY: `kill` with a signal number is safe for any pid.
+        None => unsafe { libc::kill(pid as libc::pid_t, sig) }.into(),
+    };
+    if sent != 0 {
         let e = std::io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::ESRCH) {
-            return Err(format!("could not signal process {pid}: {e}"));
+        // Gone already is not "stopped by this watch": it ended on its own,
+        // and a crash it ended in must still be reported as one.
+        if e.raw_os_error() == Some(libc::ESRCH) {
+            return Err(format!("process {pid} had already exited"));
         }
+        return Err(format!("could not signal process {pid}: {e}"));
     }
     Ok(())
 }
@@ -402,6 +426,7 @@ impl Watchdog {
         let exited = Arc::new(AtomicBool::new(false));
         let stopped = Arc::new(AtomicBool::new(false));
         let (gone, told) = (exited.clone(), stopped.clone());
+        let pidfd = pidfd(pid);
         let nap = move |d: Duration| {
             let t0 = Instant::now();
             while t0.elapsed() < d {
@@ -437,14 +462,14 @@ impl Watchdog {
                              released and no controller teardown for {}s: stuck starting (#92); stopping it",
                             FROZEN_AFTER.as_secs()
                         );
-                        if let Err(e) = terminate(pid) {
+                        if let Err(e) = terminate(pid, pidfd.as_ref()) {
                             println!("stacked: could not stop the stuck client: {e}");
                             return;
                         }
                         told.store(true, Ordering::Release);
                         if nap(KILL_AFTER) {
                             println!("stacked: the stuck client (pid {pid}) ignored SIGTERM; killing it");
-                            if let Err(e) = kill(pid) {
+                            if let Err(e) = kill(pid, pidfd.as_ref()) {
                                 println!("stacked: could not kill the stuck client: {e}");
                             }
                         }

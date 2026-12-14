@@ -244,11 +244,19 @@ pub(crate) fn take_profile(args: &[String]) -> Result<(Option<String>, Vec<Strin
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
+        // A name is a name: `--profile --no-update` took the flag as one, and
+        // `--profile=` an empty one.
+        let named = |name: &str| {
+            if name.is_empty() || name.starts_with('-') {
+                Err("--profile needs a name".to_string())
+            } else {
+                Ok(name.to_string())
+            }
+        };
         if arg == "--profile" || arg == "-p" {
-            let name = it.next().ok_or("--profile needs a name")?;
-            profile = Some(name.clone());
+            profile = Some(named(it.next().ok_or("--profile needs a name")?)?);
         } else if let Some(name) = arg.strip_prefix("--profile=") {
-            profile = Some(name.to_string());
+            profile = Some(named(name)?);
         } else {
             rest.push(arg.clone());
         }
@@ -300,7 +308,8 @@ fn play(args: &[String]) -> u8 {
             },
             // Before the link arm, or a mistyped option is taken for a link
             // and refused as one, which names the wrong mistake.
-            other if other.starts_with("--") => {
+            // One dash too: `stacked play -h` is an option, not a link.
+            other if other.starts_with('-') => {
                 eprintln!("stacked: unknown option {other:?}. Try `stacked help`.");
                 return 2;
             }
@@ -356,6 +365,13 @@ fn play(args: &[String]) -> u8 {
 
     if root_warning::running_as_root() {
         eprintln!("stacked: {}", root_warning::WARNING);
+    }
+
+    // Before any download: a mistyped profile name used to cost a whole
+    // build's download (and replace the live one) before being refused.
+    if !profile::is_valid_name(&profile_name) {
+        report(&format!("{profile_name:?} is not a profile name. `stacked profiles` lists them."));
+        return 2;
     }
 
     // ADR-044: the build is fetched when there is none, and brought up to date
@@ -580,6 +596,13 @@ fn play(args: &[String]) -> u8 {
             return 5;
         }
         let output = instance.recent_output();
+        // Ctrl-C before the client installed its own handler ends it by
+        // SIGINT: the user quitting, not a crash to file a report about.
+        if freeze_recovery::interrupted()
+            && std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
+        {
+            return 130;
+        }
         if crash::is_crash(&status, &output) {
             let saved = match crash::write_report(&profile_dir, &status, &diagnostics::report(), &output) {
                 Ok(path) => format!(

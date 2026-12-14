@@ -68,13 +68,20 @@ pub fn run(args: &[String]) -> u8 {
                 eprintln!("stacked: plugins install needs a .tar.zst archive");
                 return 2;
             };
-            let bytes = match std::fs::read(file) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("stacked: {file}: {e}");
-                    return 1;
-                }
-            };
+            // Capped as it is read: the unpacker refuses past this anyway,
+            // and a huge file (or a FIFO) must not be read into memory first.
+            let cap = unpack::Limits::default().max_total_bytes;
+            let mut bytes = Vec::new();
+            let read = std::fs::File::open(file)
+                .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, cap + 1), &mut bytes));
+            if let Err(e) = read {
+                eprintln!("stacked: {file}: {e}");
+                return 1;
+            }
+            if bytes.len() as u64 > cap {
+                eprintln!("stacked: {file} is larger than a plugin may be ({} MiB)", cap >> 20);
+                return 1;
+            }
             let (plugin, dir) = match unpack::install_local(&bytes, &manifest::plugin_root()) {
                 Ok(v) => v,
                 Err(refusal) => {
@@ -102,7 +109,14 @@ pub fn run(args: &[String]) -> u8 {
                         .map_err(|e| e.to_string())
                         .and_then(|dir| enablement::set_enabled(&dir, &id, false).map_err(|e| e.to_string()));
                     if let Err(e) = written {
+                        // Not left half-done: a profile with no opinion runs
+                        // it, so a code plugin that could not be switched off
+                        // everywhere is taken back out rather than left on.
                         eprintln!("stacked: could not leave {id} switched off in profile {name:?}: {e}");
+                        match unpack::uninstall(&manifest::plugin_root(), &id) {
+                            Ok(()) => eprintln!("stacked: {id} was not installed."),
+                            Err(e) => eprintln!("stacked: and could not remove it again: {e}"),
+                        }
                         return 1;
                     }
                 }
@@ -141,6 +155,10 @@ pub fn run(args: &[String]) -> u8 {
                 eprintln!("stacked: plugins {verb} needs an ID");
                 return 2;
             };
+            if !manifest::is_valid_id(id) || !installed().iter().any(|p| p.manifest.id == id) {
+                eprintln!("stacked: no plugin {id:?} is installed");
+                return 1;
+            }
             let on = verb == "enable";
             match enablement::set_enabled(&profile_dir, id, on) {
                 Ok(()) => {

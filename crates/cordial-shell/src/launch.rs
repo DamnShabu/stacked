@@ -981,9 +981,12 @@ fn ensure_vkbasalt_config(path: &Path) -> std::io::Result<()> {
 ///
 /// It carries `--join-url` when there was one, because a launch that fails only
 /// with a link on it is exactly the launch somebody needs to be able to repeat
-/// in a terminal.
+/// in a terminal — with the link's payload redacted so a one-time `gameinfo:`
+/// ticket or private-server code never lands in a crash log or notification.
 fn describe(loader: &Path, lib_dir: &Path, apk: &Path, run: &str, join_url: Option<&str>) -> String {
-    let join = join_url.map(|u| format!(" --join-url {u}")).unwrap_or_default();
+    let join = join_url
+        .map(|u| format!(" --join-url {}<redacted>", crate::deep_link::summarise(u)))
+        .unwrap_or_default();
     format!(
         "{} --lib-dir {} --apk {} --host-libc --game-activity --run {run}{join}",
         loader.display(),
@@ -1280,19 +1283,21 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_link_is_passed_as_join_url_and_shows_up_in_the_quoted_command() {
+    fn a_queued_link_is_passed_as_join_url_and_redacted_in_the_quoted_command() {
         // The contract with `cordial-runtime`, which implements the other half.
-        // Spelled out in a test because it is a string in two crates: change it
-        // here and the client sees an argument it does not know, which is a
-        // launch that fails for a reason nothing on screen explains.
+        // The payload after the scheme is redacted so a one-time `gameinfo:`
+        // ticket or private-server code never lands in a crash log or desktop
+        // notification.
         let line = describe(
             Path::new("/app/bin/cordial-run"),
             Path::new("/lib/x86_64"),
             Path::new("/base.apk"),
             "0",
-            Some("roblox-player://placeId=1818"),
+            Some("roblox-player:1+launchmode:play+gameinfo:SECRET_TICKET+privateServerLinkCode=12345"),
         );
-        assert!(line.contains("--join-url roblox-player://placeId=1818"), "{line}");
+        assert!(line.contains("--join-url roblox-player:<redacted>"), "{line}");
+        assert!(!line.contains("SECRET_TICKET"), "{line}");
+        assert!(!line.contains("12345"), "{line}");
     }
 
     #[test]
