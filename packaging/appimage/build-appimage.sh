@@ -622,6 +622,23 @@ for lib in $never_bundle_libs; do
     fi
 done
 
+# Bundled GIO TLS module: Ubuntu's libgio dlopen()s libgiognutls.so from its
+# compiled-in /usr/lib/x86_64-linux-gnu/gio/modules, which does not exist on
+# non-Debian hosts. Bundle only libgiognutls.so (not libproxy/gnome-proxy/dconf)
+# before the closure loop so the loop also pulls in libgnutls and its deps.
+echo "==> bundling GIO TLS module"
+gio_modules_dir=$(pkg-config --variable=giomoduledir gio-2.0 2>/dev/null || true)
+if [ -z "$gio_modules_dir" ] || [ ! -f "$gio_modules_dir/libgiognutls.so" ]; then
+    echo "error: libgiognutls.so not found (pkg-config giomoduledir='$gio_modules_dir'; install glib-networking)" >&2
+    exit 1
+fi
+install -d "$appdir/usr/lib/gio/modules"
+install -m644 "$gio_modules_dir/libgiognutls.so" "$appdir/usr/lib/gio/modules/libgiognutls.so"
+patchelf --set-rpath '$ORIGIN/../..' "$appdir/usr/lib/gio/modules/libgiognutls.so"
+if command -v gio-querymodules >/dev/null 2>&1; then
+    gio-querymodules "$appdir/usr/lib/gio/modules"
+fi
+
 pass=0
 added=1
 while [ "$added" -gt 0 ]; do
@@ -735,5 +752,9 @@ echo
 echo "The web view: the bundled libwebkitgtk-6.0.so is patched to look for its"
 echo "helper processes in /tmp/.stacked-webkit-<hash>, which the client stages"
 echo "before its first web view (ADR-045). Measured 2026-10-01 inside the Roblox"
-echo "manager's Flatpak and a Fedora 44 root. Still broken: HTTPS in the web view"
-echo "on non-Debian hosts, where the bundled libgio finds no TLS module."
+echo "manager's Flatpak and a Fedora 44 root. The GIO TLS module"
+echo "(libgiognutls.so) is bundled via GIO_MODULE_DIR: a TLS handshake to"
+echo "www.roblox.com through the bundled libgio succeeded in fedora:44, archlinux"
+echo "and ubuntu:24.04 containers (2026-12-14). openSUSE has no"
+echo "/etc/ssl/certs/ca-certificates.crt; AppRun binds the host bundle in under that"
+echo "name (the bind was measured; a TLS handshake through it was not)."

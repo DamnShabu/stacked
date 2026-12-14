@@ -548,6 +548,9 @@ fn host_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
             Some(v) => cmd.env("LD_LIBRARY_PATH", v),
             None => cmd.env_remove("LD_LIBRARY_PATH"),
         };
+        // AppRun points GIO at the bundled TLS module; a host program's own
+        // libgio must not load it. AppRun keeps no copy of the old value.
+        cmd.env_remove("GIO_MODULE_DIR");
     }
     cmd
 }

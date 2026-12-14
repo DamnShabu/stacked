@@ -1284,9 +1284,16 @@ smoke test passes. That failure shape is worse than the bug it fixes.
 manager, whose clients run inside its Flatpak, and v0.21.3 aborted there on
 "Servers". The bundled library is now patched to look where the client stages
 its helpers; the EGL error below did not appear in the manager's Flatpak or a
-Fedora 44 root. Still open from that work: HTTPS fails in the web view on
-non-Debian hosts, because the bundled libgio looks for its TLS module only
-under /usr/lib/x86_64-linux-gnu (ADR-045, Consequences).
+Fedora 44 root. `libgiognutls.so` and `libgnutls` are now bundled via
+`GIO_MODULE_DIR`. Measured 2026-12-14 with a GIO TLS handshake to
+www.roblox.com through the bundled libgio: fails without `GIO_MODULE_DIR` ("TLS
+support is not available") and succeeds with it in fedora:44, archlinux and
+ubuntu:24.04 containers. Still open: openSUSE Tumbleweed, which has no
+`/etc/ssl/certs/ca-certificates.crt` (it uses `/etc/ssl/ca-bundle.pem`); there
+the bundled GnuTLS loads zero trusted certificates and the handshake fails with
+"Unacceptable TLS certificate". AppRun now binds the host's bundle in under that
+name inside its bwrap namespace: measured in a tumbleweed container that the
+wrapped process sees the bundle there; a handshake through it is `INFERRED`.
 
 **The web view's mount-namespace bind was re-measured with a real display,
 and it is a fix and a new open question, not a fix and a close.** Ubuntu's

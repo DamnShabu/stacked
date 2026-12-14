@@ -11,6 +11,19 @@ set -euo pipefail
 
 APPDIR="${APPDIR:-$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
 
+# Below the glibc floor (packaging/check-glibc-floor.sh, ADR-032) every
+# bundled library fails to load with one `GLIBC_2.3x not found` line each,
+# which reads as a broken download. Say what it is instead. Ubuntu 22.04 and
+# Debian 12 are the hosts that hit this.
+floor=2.39
+# Parameter expansion, not awk: a minimal openSUSE has no awk.
+host_glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || true
+host_glibc=${host_glibc#glibc }
+if [ -n "$host_glibc" ] && [ "$(printf '%s\n%s\n' "$floor" "$host_glibc" | sort -V | head -1)" != "$floor" ]; then
+    echo "Stacked needs glibc $floor or newer (Ubuntu 24.04, Debian 13, Fedora 40 or later); this system has $host_glibc." >&2
+    exit 1
+fi
+
 # Bundled libraries ahead of the host's own. The whole reason this AppImage
 # exists rather than a bare tarball of the two binaries is that the host's
 # gtk4/libadwaita can be older than what this workspace builds against, and
@@ -29,6 +42,15 @@ export LD_LIBRARY_PATH="${APPDIR}/usr/lib:${LD_LIBRARY_PATH:-}"
 # survives an ordinary --executable bundling pass. build-appimage.sh compiles
 # a copy into usr/share/glib-2.0/schemas for exactly this reason.
 export GSETTINGS_SCHEMA_DIR="${APPDIR}/usr/share/glib-2.0/schemas"
+
+# GIO dlopen()s its TLS backend (libgiognutls.so) from a directory compiled
+# into libgio (/usr/lib/x86_64-linux-gnu/gio/modules on Ubuntu 24.04), which
+# does not exist on non-Debian hosts; without it the web view fails with "TLS
+# support is not available". Point GIO at the bundled module and clear
+# GIO_EXTRA_MODULES so host modules built against another glib cannot load into
+# the bundled one.
+export GIO_MODULE_DIR="${APPDIR}/usr/lib/gio/modules"
+unset GIO_EXTRA_MODULES
 
 export XDG_DATA_DIRS="${APPDIR}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
@@ -92,17 +114,39 @@ for tool in bwrap xdg-dbus-proxy; do
         plant+=("$tool")
     fi
 done
+# The other thing: the bundled GnuTLS (Ubuntu's) reads its CA trust from
+# /etc/ssl/certs/ca-certificates.crt and nowhere else. openSUSE has no file
+# there (its bundle is /etc/ssl/ca-bundle.pem), so every certificate failed
+# and the web view had no HTTPS (measured 2026-12-14 in opensuse/tumbleweed).
+# Where it is missing, the host's own bundle is bound in under that name.
+ca_src=""
+if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
+    for cand in /etc/ssl/ca-bundle.pem /etc/pki/tls/certs/ca-bundle.crt \
+                /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
+        if [ -r "$cand" ]; then
+            ca_src=$(readlink -f "$cand")
+            break
+        fi
+    done
+fi
+ca_dir=$( [ -n "$ca_src" ] && readlink -f /etc/ssl/certs 2>/dev/null || true)
 if [ -z "${CORDIAL_APPIMAGE_WRAPPED:-}" ] \
    && [ -z "${CORDIAL_APPIMAGE_NO_WRAP:-}" ] \
-   && [ ${#plant[@]} -gt 0 ] && [ -d /usr/bin ]; then
+   && { { [ ${#plant[@]} -gt 0 ] && [ -d /usr/bin ]; } || { [ -n "$ca_src" ] && [ -d "$ca_dir" ]; }; }; then
     for bwrap in /usr/bin/bwrap "$(command -v bwrap 2>/dev/null || true)" "${APPDIR}/usr/bin/bwrap"; do
         [ -n "$bwrap" ] && [ -x "$bwrap" ] || continue
 
-        args=(--dev-bind / / --die-with-parent
-              --overlay-src /usr/bin --tmp-overlay /usr/bin)
-        for tool in "${plant[@]}"; do
-            args+=(--ro-bind "${APPDIR}/usr/bin/$tool" "/usr/bin/$tool")
-        done
+        args=(--dev-bind / / --die-with-parent)
+        if [ ${#plant[@]} -gt 0 ] && [ -d /usr/bin ]; then
+            args+=(--overlay-src /usr/bin --tmp-overlay /usr/bin)
+            for tool in "${plant[@]}"; do
+                args+=(--ro-bind "${APPDIR}/usr/bin/$tool" "/usr/bin/$tool")
+            done
+        fi
+        if [ -n "$ca_src" ] && [ -d "$ca_dir" ]; then
+            args+=(--overlay-src "$ca_dir" --tmp-overlay "$ca_dir"
+                   --ro-bind "$ca_src" "$ca_dir/ca-certificates.crt")
+        fi
 
         # Probe with the real argument list, so a bwrap too old for
         # --overlay-src, or a kernel that refuses unprivileged overlayfs, is

@@ -105,11 +105,16 @@ Measured on 2026-10-01, details in the change that introduced this:
 
 Still broken or unverified:
 
-- **HTTPS in the web view on non-Debian hosts.** The bundled `libgio` looks for
-  its TLS module only in `/usr/lib/x86_64-linux-gnu/gio/modules`, and the
-  AppImage carries none. In the Fedora root the page failed with "TLS support
-  is not available". Inside the manager's GNOME runtime that directory exists,
-  so this user is not affected. A separate fix.
+- **CA trust path for HTTPS in the web view on openSUSE.** `libgiognutls.so` and
+  `libgnutls` are now bundled and loaded via `GIO_MODULE_DIR`; a GIO TLS
+  handshake to www.roblox.com through the bundled libgio succeeds in fedora:44,
+  archlinux and ubuntu:24.04 containers (2026-12-14). Ubuntu 24.04's
+  `libgnutls.so.30` hardcodes `/etc/ssl/certs/ca-certificates.crt` as its trust
+  file, which exists on Debian/Ubuntu, Fedora, and Arch, but not on openSUSE
+  Tumbleweed (`/etc/ssl/ca-bundle.pem`): measured there, the bundled GnuTLS
+  loads zero trusted certificates and the handshake fails. AppRun now binds the
+  host bundle in under that name (the bind is measured, the handshake through
+  it `INFERRED`); without a bwrap new enough for overlays it still fails.
 - **Inside the manager's Flatpak, WebKit's own web-process sandbox is not
   engaged.** Its `flatpak-spawn --sandbox` probe runs from the client's working
   directory (the profile's `run/`), which a sandboxed instance cannot see, so it
