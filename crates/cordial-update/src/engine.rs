@@ -154,7 +154,12 @@ pub fn library_in(lib_dir: &Path) -> PathBuf {
 /// The version literal in one `libroblox.so`.
 pub fn version_of(library: &Path) -> Option<String> {
     let file = std::fs::File::open(library).ok()?;
-    scan(std::io::BufReader::new(file))
+    scan(file)
+}
+
+#[inline]
+fn is_run_char(b: u8) -> bool {
+    b.is_ascii_digit() || b == b'.'
 }
 
 /// The scan itself, over anything readable.
@@ -166,58 +171,82 @@ pub fn version_of(library: &Path) -> Option<String> {
 /// build is measured by the probe instead.
 pub fn scan<R: Read>(mut source: R) -> Option<String> {
     let mut found: Option<String> = None;
-    let mut run: Vec<u8> = Vec::with_capacity(MAX_RUN + 1);
-    // A run longer than the cap is not a version, and holding it would let a
-    // file of nothing but digits decide how much memory this uses.
-    let mut overlong = false;
     let mut buf = vec![0u8; 256 * 1024];
+    let mut filled = 0usize;
+    let mut prev_is_run_char = false;
 
     loop {
-        let n = match source.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            // A read error part way through is not "no version": it is not
-            // knowing, which is the same answer and reached honestly.
-            Err(_) => return None,
-        };
-        for &b in &buf[..n] {
-            if b.is_ascii_digit() || b == b'.' {
-                if run.len() == MAX_RUN {
-                    overlong = true;
-                    run.clear();
-                } else if !overlong {
-                    run.push(b);
-                }
-                continue;
-            }
-            if !overlong {
-                if let Some(candidate) = version_in_run(&run) {
-                    match &found {
-                        // Two distinct candidates means the shape is not unique
-                        // in this build and the assumption behind reading it
-                        // has stopped holding. Say nothing rather than pick.
-                        Some(previous) if *previous != candidate => return None,
-                        _ => found = Some(candidate),
+        let eof = loop {
+            match source.read(&mut buf[filled..]) {
+                Ok(0) => break true,
+                Ok(n) => {
+                    filled += n;
+                    if filled == buf.len() {
+                        break false;
                     }
                 }
+                // A read error part way through is not "no version": it is not
+                // knowing, which is the same answer and reached honestly.
+                Err(_) => return None,
             }
-            run.clear();
-            overlong = false;
-        }
-    }
-    // The last run, if the file ends inside one.
-    if !overlong {
-        if let Some(candidate) = version_in_run(&run) {
-            match &found {
-                Some(previous) if *previous != candidate => return None,
-                _ => found = Some(candidate),
+        };
+
+        let limit = if eof { filled } else { filled.saturating_sub(MAX_RUN + 1) };
+        let mut pos = 0usize;
+
+        while pos < limit {
+            // Every valid version starts with "2.", so skip 8-byte words with no '2'.
+            while pos + 8 <= limit {
+                let word = u64::from_ne_bytes(buf[pos..pos + 8].try_into().unwrap());
+                let mask = word ^ (0x0101_0101_0101_0101u64 * (b'2' as u64));
+                if (mask.wrapping_sub(0x0101_0101_0101_0101u64) & !mask & 0x8080_8080_8080_8080u64)
+                    == 0
+                {
+                    pos += 8;
+                    continue;
+                }
+                break;
             }
+            if pos >= limit {
+                break;
+            }
+            if buf[pos] == b'2' && pos + 1 < filled && buf[pos + 1] == b'.' {
+                let preceded = if pos > 0 { is_run_char(buf[pos - 1]) } else { prev_is_run_char };
+                if !preceded {
+                    let max_end = filled.min(pos + MAX_RUN + 1);
+                    let mut end = pos + 2;
+                    while end < max_end && is_run_char(buf[end]) {
+                        end += 1;
+                    }
+                    if end - pos <= MAX_RUN {
+                        if let Some(candidate) = version_in_run(&buf[pos..end]) {
+                            match &found {
+                                // Two distinct candidates means the shape is not unique
+                                // in this build and the assumption behind reading it
+                                // has stopped holding. Say nothing rather than pick.
+                                Some(previous) if *previous != candidate => return None,
+                                _ => found = Some(candidate),
+                            }
+                        }
+                    }
+                    pos = end;
+                    continue;
+                }
+            }
+            pos += 1;
         }
+
+        if eof {
+            break;
+        }
+        prev_is_run_char = is_run_char(buf[pos - 1]);
+        buf.copy_within(pos..filled, 0);
+        filled -= pos;
     }
     found
 }
 
-/// Whether a whole run of `[0-9.]` is the engine's version literal.
+/// Whether a whole run of `[0-9.]` starting with `2.` is the engine's version literal.
 ///
 /// The whole run, never a substring of it. `2.16.840.1.101.3.4.2.1` contains
 /// `2.16.840.1`, which is the four-part shape and is an OID.
@@ -225,18 +254,24 @@ fn version_in_run(run: &[u8]) -> Option<String> {
     if run.len() < MIN_RUN || run.len() > MAX_RUN {
         return None;
     }
-    let text = std::str::from_utf8(run).ok()?;
-    let parts: Vec<&str> = text.split('.').collect();
-    if parts.len() != 4 {
-        return None;
+    let mut dots = 0usize;
+    let mut part_len = 0usize;
+    for &b in &run[2..] {
+        if b == b'.' {
+            if part_len == 0 {
+                return None;
+            }
+            dots += 1;
+            part_len = 0;
+        } else {
+            part_len += 1;
+        }
     }
-    if !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())) {
-        return None;
+    if dots == 2 && part_len > 0 {
+        std::str::from_utf8(run).ok().map(str::to_string)
+    } else {
+        None
     }
-    // The engine's own versions have been `2.NNN.x.y` for the whole life of
-    // this project, and the leading component is what keeps timestamps and
-    // OIDs out.
-    (parts[0] == "2").then(|| text.to_string())
 }
 
 /// The engine major — `734` out of `2.734.0.917`.
