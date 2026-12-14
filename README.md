@@ -1,186 +1,184 @@
 <p align="center">
-  <img src="packaging/icons/hicolor/scalable/apps/io.github.damnshabu.Stacked.svg" alt="" width="112">
+  <img src="packaging/icons/hicolor/scalable/apps/io.github.damnshabu.Stacked.svg" alt="" width="96">
 </p>
 
 <h1 align="center">Stacked</h1>
 
 <p align="center">
-  <strong>Roblox on Linux, from one command.</strong><br>
-  Roblox's official Android client, running natively in a desktop window:
-  no emulator, no container, no virtual machine, and no launcher in the way.
+  <strong>Type <code>stacked</code>. Play Roblox. That's the whole launcher.</strong><br>
+  The official Roblox Android client, running as a native Linux program.<br>
+  No emulator, no container, no virtual machine.
 </p>
 
 <p align="center">
-  <a href="https://github.com/DamnShabu/stacked/releases/latest"><img src="https://img.shields.io/github/v/release/DamnShabu/stacked?label=release" alt="Latest release"></a>
+  <a href="https://github.com/DamnShabu/stacked/releases/latest"><img src="https://img.shields.io/github/v/release/DamnShabu/stacked?label=release&color=4c1" alt="Latest release"></a>
   <a href="https://github.com/DamnShabu/stacked/actions/workflows/test.yml"><img src="https://github.com/DamnShabu/stacked/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
   <a href="https://github.com/DamnShabu/stacked/releases"><img src="https://img.shields.io/github/downloads/DamnShabu/stacked/total" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/DamnShabu/stacked" alt="Licence: GPL-3.0"></a>
 </p>
 
-<p align="center">
-  <a href="#install">Install</a> ·
-  <a href="docs/usage.md">Usage</a> ·
-  <a href="#whats-broken">What's broken</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="https://github.com/DamnShabu/stacked/releases">Releases</a>
-</p>
+<table align="center">
+  <tr>
+    <td><img src="docs/media/cordial-doors.gif" alt="DOORS running in Stacked: a candle-lit corridor in first person" width="380"></td>
+    <td><img src="docs/media/cordial-rivals.gif" alt="RIVALS running in Stacked: a first-person duel, rifle raised" width="380"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>DOORS</sub></td>
+    <td align="center"><sub>RIVALS</sub></td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="docs/media/cordial-doors.gif"
-       alt="Roblox DOORS running natively on Linux: first-person corridor, candle in hand"
-       width="600"><br>
-  <sub>DOORS, unmodified, on Fedora and GNOME. Recorded on Cordial, the engine
-  Stacked is built on.</sub>
-</p>
+<p align="center"><sub>Unmodified games, recorded on Cordial, the engine Stacked is built on.</sub></p>
 
 > [!WARNING]
-> Stacked is experimental. Roblox doesn't support third-party clients and bans
-> accounts for using them, sometimes by mistake. **Don't play on an account you
-> care about.**
+> **Use an account you can afford to lose.** Roblox doesn't support
+> third-party clients and has banned accounts for using them, sometimes by
+> mistake.
 
-## Why Stacked
+---
 
-Stacked is built on [Cordial](https://github.com/luohoa97/cordial)'s engine
-and shaped around one idea: **you came to play, so the game should be the only
-thing you see.**
+### Thirty seconds to playing
 
-- **No launcher.** `stacked` starts Roblox and Roblox is the only window. The
-  website's Play button opens it directly.
-- **It looks after itself.** The first run downloads Roblox, or reuses Sober's
-  copy, and checks it against Roblox's signature. Later runs install a newer
-  build before the game starts.
-- **Smooth on your screen.** The frame rate follows your monitor's refresh
-  rate instead of a fixed 60, with GameMode and low-latency presentation on by
-  default.
-- **Fullscreen that behaves.** The cursor stays on the game, so a second
-  monitor can't steal a click.
-- **Easy to get help.** `stacked doctor` checks your machine and says how to fix
-  what it finds; `stacked logs --zip` packs a redacted report for an issue.
-- **Several accounts.** [Headcount](#several-accounts-headcount) runs a set of
-  them side by side on top of Stacked.
+1. Grab the package for your system from the
+   [latest release](https://github.com/DamnShabu/stacked/releases/latest).
+2. Install it:
 
-## Install
+   | System | |
+   |---|---|
+   | Debian, Ubuntu | `sudo apt install ./stacked_*.deb` |
+   | Fedora | `sudo dnf install ./stacked-*.rpm` |
+   | Arch | `sudo pacman -U stacked-*.pkg.tar.zst` |
+   | Flatpak | `flatpak install --user Stacked-*.flatpak` |
+   | Anything else | `chmod +x Stacked-*.AppImage && ./Stacked-*.AppImage` |
 
-Pick the package for your system from the
-[latest release](https://github.com/DamnShabu/stacked/releases/latest)
-(x86_64 or aarch64):
+3. Run `stacked`. The first launch fetches Roblox for you and checks its
+   signature, or reuses the copy Sober already downloaded.
 
-| System | Command |
+The packages hook up the website's **Play** button themselves; with the
+AppImage, run `./Stacked-*.AppImage desktop install` once. Every file is
+signed with Sigstore. Requirements, building from source and the state of
+each package are in [`docs/install.md`](docs/install.md).
+
+---
+
+### What makes it different
+
+|  |  |
 |---|---|
-| Debian, Ubuntu | `sudo apt install ./stacked_*.deb` |
-| Fedora | `sudo dnf install ./stacked-*.rpm` |
-| Arch (x86_64) | `sudo pacman -U stacked-*.pkg.tar.zst` |
-| Flatpak | `flatpak install --user Stacked-*.flatpak` |
-| Anything else | `chmod +x Stacked-*.AppImage` and run it |
+| **The game is the only window** | No launcher, no splash screen to click through. The website's Play button opens straight into the game. |
+| **It updates Roblox for you** | A newer Roblox build is installed before the game starts, and verified first. |
+| **Your monitor sets the frame rate** | Targets your screen's refresh rate instead of a fixed 60, with GameMode and low-latency presentation on by default. |
+| **Fullscreen keeps the cursor** | The pointer stays on the game, so a second monitor can't steal a click. |
+| **It tells you what's wrong** | `stacked doctor` checks your machine and says how to fix what it finds. |
+| **Not a cheat, by construction** | No script execution, hooking or memory access. The code is absent, not switched off ([ADR-001](docs/adr/ADR-001-in-process-hooking.md)). |
 
-Then hook up the browser and check your setup:
+---
+
+### Everyday commands
 
 ```bash
-stacked desktop install   # the website's Play button opens Stacked
-stacked doctor            # finds problems and says how to fix them
+stacked                              # play
+stacked play --profile alt           # another account, signed in separately
+stacked config set fps_cap 90        # fix the frame rate; `stacked config` lists every setting
+stacked flags import --from sober    # bring your FastFlags over from Sober
+stacked plugins install x.tar.zst    # add a plugin (docs/plugins.md)
+stacked logs --zip                   # a redacted report to attach to an issue
 ```
 
-From the Flatpak, prefix these with `flatpak run io.github.damnshabu.Stacked`;
-from the AppImage, run `./Stacked-*.AppImage desktop install`.
+**F11** toggles fullscreen. The rest is in [`docs/usage.md`](docs/usage.md).
 
-Every file is signed with Sigstore (the `.cosign.bundle` beside it). There is
-no package repository yet, so updating Stacked means installing the next
-release. Building from source is in [`docs/install.md`](docs/install.md).
+**Several accounts at once?** [Headcount](https://github.com/DamnShabu/headcount)
+is the account manager built on Stacked: launch a set of accounts into one
+server with a click, and leave macros running in the background. Running more
+than one client is against Roblox's terms, so use alts.
 
-**Uninstall:** `stacked desktop remove`, then remove the package. Profiles stay
-in `~/.local/share/cordial` until you delete them.
+---
 
-## Play
+### What doesn't work yet
 
-```bash
-stacked
-```
-
-Stacked ships no part of Roblox; it fetches the official build for you.
-**F11** toggles fullscreen.
-
-| Command | What it does |
-|---|---|
-| `stacked play --profile alt` | Play as another account. Each profile signs in separately. |
-| `stacked config` | List every setting. `config set fps_cap 90` fixes the frame rate. |
-| `stacked flags set NAME VALUE` | Set a FastFlag. `flags import --from sober` copies Sober's. |
-| `stacked plugins install x.tar.zst` | Add a plugin ([`docs/plugins.md`](docs/plugins.md)). |
-| `stacked diagnostics` | What to paste into a bug report. |
-
-The full reference is [`docs/usage.md`](docs/usage.md).
-
-## Several accounts: Headcount
-
-[**Headcount**](https://github.com/DamnShabu/headcount) is the account manager
-built on Stacked. Sign each account in once, launch any set of them into the
-same server with one click, and leave key-and-click macros running while you
-use your desktop. It installs Stacked for you, and its **Update** button
-installs the newest release.
-
-Running more than one client at a time is against Roblox's terms, and people
-have reported anti-cheat flags for it. Use alts you can afford to lose.
-
-## What's broken
-
-Signing in, playing, keyboard and mouse, text entry, audio, voice chat,
-controllers and two accounts side by side all work. These don't yet:
+Signing in, playing, keyboard and mouse, typing, audio, voice chat,
+controllers and two accounts side by side all work. These still bite:
 
 - **No window at all** on COSMIC, KWin and some wlroots compositors
   ([cordial#38](https://github.com/luohoa97/cordial/issues/38)).
-- The first touch on a touchscreen crashes it.
-- It crashes at launch on some machines, the Steam Deck among them.
-- The keyboard is sometimes dead after joining an experience.
+- **A crash at launch** on some machines, the Steam Deck among them.
+- **A dead keyboard** after joining an experience, sometimes. Less often than
+  it was, not gone.
+- **Touchscreens** had a crash on first touch. It's fixed in the code but
+  nobody has confirmed it on a real touchscreen yet.
 
-Two of Stacked's own features are untested: running above 60 fps on a faster
-screen, and cursor confinement on a real multi-monitor desktop. Wayland is the
-main target; X11 works but gets less attention. Each bug is tracked in
+Above-60 fps on a fast screen and cursor confinement across real multiple
+monitors are untested. Wayland is the main target; X11 works and gets less
+attention. Every open bug, and where it stands, is in
 [`docs/known-issues.md`](docs/known-issues.md).
 
-## FAQ
+---
 
-**Something went wrong.** Run `stacked doctor` first. If Play in the browser
-does nothing, run `stacked` in a terminal to see why. "Profile is already
-open" means another client has it: close that one or use `--profile`. After a
-crash, attach the `.zip` from `stacked logs --zip` to
-[an issue](https://github.com/DamnShabu/stacked/issues).
+### Questions
 
-**I use Sober. How do I switch?** Stacked reuses the Roblox build Sober
-already downloaded, `stacked flags import --from sober` copies your FastFlags,
-and `stacked desktop install` points the Play button at Stacked. You sign in
-once more. Sober keeps working alongside it.
+<details>
+<summary><b>Something went wrong. What first?</b></summary>
 
-**I used Cordial. What carries over?** Everything. Profiles, sign-ins, flags
-and settings live in the same `~/.local/share/cordial` and `~/.config/cordial`.
-Both can be installed at once; a profile open in one is locked in the other.
+Run `stacked doctor`. If Play in the browser does nothing, run `stacked` in a
+terminal to see why. "Profile is already open" means another client has it:
+close that one, or use `--profile`. After a crash, attach the zip from
+`stacked logs --zip` to [an issue](https://github.com/DamnShabu/stacked/issues).
+</details>
 
-**Is it faster than Sober?** Nobody has measured them side by side. Stacked
-uses the same defaults Sober does and targets your screen's refresh rate
-rather than 60.
+<details>
+<summary><b>I use Sober. How do I switch?</b></summary>
 
-**Is it a cheat or mod injector?** No. There is no script execution, hooking
-or access to the game's memory, and the code for it is absent rather than
-disabled ([ADR-001](docs/adr/ADR-001-in-process-hooking.md)). Plugins extend
-Stacked, not Roblox.
+Stacked reuses the Roblox build Sober downloaded, `stacked flags import --from
+sober` copies your FastFlags, and `stacked desktop install` points the Play
+button at Stacked. You sign in once more. Sober keeps working alongside it.
+</details>
 
-**How does it work?** A ported Android linker loads Roblox's unmodified
-`libroblox.so`, `libjnivm` stands in for Android's Java runtime, and a
-framework layer answers the platform calls the engine makes
-([`docs/architecture.md`](docs/architecture.md)).
+<details>
+<summary><b>I used Cordial. What carries over?</b></summary>
 
-## Contributing
+Everything: profiles, sign-ins, flags and settings live in the same
+`~/.local/share/cordial` and `~/.config/cordial`. Both can be installed at
+once; a profile open in one is locked in the other.
+</details>
 
-Start with [`CONTRIBUTING.md`](CONTRIBUTING.md); the reasons behind each
-design decision are in [`docs/adr/`](docs/adr). For help, see
-[`SUPPORT.md`](.github/SUPPORT.md); to report a vulnerability,
-[`SECURITY.md`](SECURITY.md). Everyone follows the
+<details>
+<summary><b>Is it faster than Sober?</b></summary>
+
+Nobody has measured them side by side. Stacked uses the same defaults Sober
+does and targets your screen's refresh rate rather than 60.
+</details>
+
+<details>
+<summary><b>How does it actually work?</b></summary>
+
+A ported Android linker loads Roblox's unmodified `libroblox.so`, `libjnivm`
+stands in for Android's Java runtime, and a framework layer answers the
+platform calls the engine makes. Stacked ships no part of Roblox. More in
+[`docs/architecture.md`](docs/architecture.md).
+</details>
+
+<details>
+<summary><b>How do I uninstall it?</b></summary>
+
+`stacked desktop remove`, then remove the package. Profiles stay in
+`~/.local/share/cordial` until you delete them.
+</details>
+
+---
+
+### Contributing
+
+Start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Why things are the way they
+are is in [`docs/adr/`](docs/adr). Help is in [`SUPPORT.md`](.github/SUPPORT.md),
+vulnerabilities go to [`SECURITY.md`](SECURITY.md), and everyone follows the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 If Stacked got you playing, a star helps other Linux players find it.
 
-## Credits and licence
+### Credits and licence
 
-Stacked is GPL-3.0-or-later ([`LICENSE`](LICENSE)); third-party components
-keep their own licences ([`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)).
+GPL-3.0-or-later ([`LICENSE`](LICENSE)); third-party components keep their own
+licences ([`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)).
 
 - **[Cordial](https://github.com/luohoa97/cordial)**, by luohoa97 and
   contributors. Almost everything that makes Roblox run here is theirs.

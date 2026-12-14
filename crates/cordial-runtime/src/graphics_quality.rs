@@ -13,13 +13,28 @@
 //! the engine's FRM controller logs `FastBackoff, reducing quality` and steps
 //! 21 to 19 within seconds while chasing a 165 Hz frame-rate target, and with
 //! it set the controller logs no status and no step at all, in alternating
-//! runs from the same cleared state. Whether the MSAA and texture overrides
-//! change a 3D frame has not been measured; the landing page is 2D and an
-//! engine-scaled 3D scene is not on it, so neither is a picture of one. Every
+//! runs from the same cleared state. Every
 //! name below is in `libroblox.so`; a name the engine does not know is
 //! accepted and ignored, which is how `RenderShadowIntensity`, `DisablePostFx`
 //! and `RenderGrassDetailStrands` sat in the first version of this table doing
 //! nothing.
+//!
+//! **2026-11-25: the quality-level override is now also measured in a real,
+//! signed-in 3D game**, not just the landing page -- Blox Fruits (placeId
+//! 2753915549), build 2.748.0.1527, joined by hand through the Home UI
+//! because `--join-url` does not reach an experience on this build (a
+//! separate, unrelated bug). With the default (`high`, nothing set) the FRM
+//! controller started at level 1 and logged `FastBackoff, reducing quality`
+//! twice in the first 30 seconds of real gameplay. With `CORDIAL_QUALITY=max`
+//! the same place, same account, ran the full 130-second session pinned at
+//! `starting level: 21` with zero `FastBackoff` lines. Whether the MSAA and
+//! texture overrides individually change a 3D frame is still not measured --
+//! only the quality-level override was isolated. **Also newly observed, not
+//! acted on:** with the level pinned, the engine re-logs `Starting FRM` on
+//! every single frame for the rest of the session (165/s, matching the frame
+//! rate) instead of once at startup; frame pacing was unaffected (median fps
+//! and p50 frame time matched the default run), so this is noted as an odd
+//! side effect of the override rather than a regression.
 //!
 //! **Max also turns dynamic resolution off, and that half is `INFERRED`.** The
 //! symptom was a 3D scene drawn soft at a native 1920x1080 swapchain. The
@@ -32,7 +47,16 @@
 //! turn it off for one that has it, five runs of five. So the rollout cannot be
 //! withdrawn from here, and Max sets the switches downstream of it instead.
 //! None of them shows in any log line a signed-out client produces, so none is
-//! measured; see `quality_flags`.
+//! measured. **Retested 2026-11-25 signed in, in the same real 3D game
+//! session as above**: the `DRS init:` line still reads
+//! `canUseHighDPIFullFB=true` under `CORDIAL_QUALITY=max`, identically to the
+//! default run -- the three switches did not change this line for a signed-in
+//! client either. The screenshots taken in-game looked sharper under `max`
+//! than under the default, but the two runs joined different, randomly
+//! time-of-day servers and the window's swapchain extent did not change
+//! between them, so that difference cannot be separated here from the
+//! quality-level override's own texture and MSAA settings. Still `INFERRED`;
+//! see `quality_flags`.
 
 use std::collections::BTreeMap;
 

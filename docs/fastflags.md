@@ -154,14 +154,18 @@ graphics-quality preset for that one client (`high`, or unset, sets nothing).
 The flags are listed in `crates/cordial-runtime/src/graphics_quality.rs`.
 Each preset pins the render quality level, which stops Roblox's automatic
 quality from stepping down when it cannot reach your frame-rate target (seen
-in the log with `FLogFRM=7`). `max` also tries to turn off dynamic resolution
-scaling, the usual cause of a soft 3D picture at full window size. That part is
-not verified: Roblox enables the scaling per account, and that setting
-overrides the flag that would turn it back off, so `max` sets the other
-switches that look like they should disable it. Nobody has checked them in a
-3D game yet. Expect a changed preset to take full effect from the second
-launch, because the engine sometimes starts from the flags it cached last
-time.
+in the log with `FLogFRM=7`) -- confirmed in a real signed-in 3D game
+(2026-11-25): the default let the quality step down twice in the first 30
+seconds, `max` ran a full two-minute session pinned at its top level with no
+step-down at all. `max` also tries to turn off dynamic resolution scaling, the
+usual cause of a soft 3D picture at full window size. That part is still not
+verified, now including in that same 3D game: Roblox enables the scaling per
+account, and that setting overrides the flag that would turn it back off, so
+`max` sets the other switches that look like they should disable it, and the
+engine's own log line for the scaling did not change between the default and
+`max` even signed in and in-game. Expect a changed preset to take full effect
+from the second launch, because the engine sometimes starts from the flags it
+cached last time.
 
 Your overrides live in the profile, so a flag you set while testing something on
 one account is not silently still set on the account you play. A file left at
