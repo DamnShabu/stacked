@@ -2,6 +2,7 @@
 name = "cordial-shell"
 description = "The stacked command-line launcher, and the GTK host the game window lives in (ADR-043)"
 version.workspace = true
+rust-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
