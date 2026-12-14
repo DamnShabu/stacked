@@ -124,6 +124,16 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.3" date="2026-12-14">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.3</url>
+      <description>
+        <p>
+          Faster APK update checks (~2x), split APK signature verification and
+          stale-split cleanup, AppImage TLS/CA/glibc floor packaging, UTF-8
+          keycodes, thread-safe ALooper, webview and freeze recovery fixes.
+        </p>
+      </description>
+    </release>
     <release version="0.26.2" date="2026-12-14">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.2</url>
       <description>
