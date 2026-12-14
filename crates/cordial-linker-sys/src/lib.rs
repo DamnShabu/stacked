@@ -68,8 +68,9 @@ pub const RTLD_LAZY: c_int = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Library(*mut c_void);
 
-// The linker keeps its own global state under its own lock; a handle is just an
-// index into it. Sending one between threads is no less safe than using it.
+// SAFETY: the linker keeps its own global state under its own lock; a handle
+// is just an index into it, so sending one between threads is no less safe
+// than using it.
 unsafe impl Send for Library {}
 
 impl Library {
@@ -79,18 +80,21 @@ impl Library {
 
     /// Base address the object was mapped at.
     pub fn base(self) -> usize {
+        // SAFETY: `self.0` is a live linker handle from `register` or `dlopen`.
         unsafe { ffi::cordial_linker_get_library_base(self.0) }
     }
 
     /// Address and length of the executable segment.
     pub fn code_region(self) -> (usize, usize) {
         let (mut base, mut size) = (0usize, 0usize);
+        // SAFETY: `self.0` is a live linker handle; `base` and `size` are live out-parameters.
         unsafe { ffi::cordial_linker_get_library_code_region(self.0, &mut base, &mut size) };
         (base, size)
     }
 
     pub fn symbol(self, name: &str) -> Option<*mut c_void> {
         let c = CString::new(name).ok()?;
+        // SAFETY: `self.0` is a live linker handle; `c` is a valid NUL-terminated name.
         let p = unsafe { ffi::cordial_linker_dlsym(self.0, c.as_ptr()) };
         (!p.is_null()).then_some(p)
     }
@@ -100,6 +104,7 @@ impl Library {
 ///
 /// Must be called once, before anything else in this module.
 pub fn init() {
+    // SAFETY: caller ensures `init` is called once before other linker calls.
     unsafe { ffi::cordial_linker_init() }
 }
 
@@ -125,6 +130,8 @@ pub fn register(name: &str, symbols: &[(String, *mut c_void)]) -> Result<Library
     let name_ptrs: Vec<*const c_char> = cnames.iter().map(|c| c.as_ptr()).collect();
     let addrs: Vec<*mut c_void> = symbols.iter().map(|(_, a)| *a).collect();
 
+    // SAFETY: `cname` is leaked (`soinfo` keeps its pointer); `name_ptrs` and
+    // `addrs` have `symbols.len()` entries and `cnames` outlive the call.
     let handle = unsafe {
         ffi::cordial_linker_load_library(
             cname.as_ptr(),
@@ -143,6 +150,7 @@ pub fn register(name: &str, symbols: &[(String, *mut c_void)]) -> Result<Library
 /// Directory the linker searches for real objects.
 pub fn set_library_path(path: &str) -> Result<(), Error> {
     let c = CString::new(path)?;
+    // SAFETY: `c` is a valid NUL-terminated string for the duration of the call.
     unsafe { ffi::cordial_linker_update_ld_library_path(c.as_ptr()) };
     Ok(())
 }
@@ -151,6 +159,7 @@ pub fn set_library_path(path: &str) -> Result<(), Error> {
 /// libraries.
 pub fn dlopen(soname: &str, flags: c_int) -> Result<Library, Error> {
     let c = CString::new(soname)?;
+    // SAFETY: `c` is a valid NUL-terminated string for the duration of the call.
     let handle = unsafe { ffi::cordial_linker_dlopen(c.as_ptr(), flags) };
     if handle.is_null() {
         Err(Error::Linker(last_error()))
@@ -170,6 +179,7 @@ pub fn dlopen(soname: &str, flags: c_int) -> Result<Library, Error> {
 /// after `dlopen` returns. It is not wired into the default load path in
 /// `cordial-run`; nothing calls this outside an explicit experiment.
 pub fn defer_next_ctors(defer: bool) {
+    // SAFETY: sets a linker-global flag; takes no pointers.
     unsafe { ffi::cordial_linker_defer_next_ctors(defer as c_int) }
 }
 
@@ -178,6 +188,7 @@ pub fn defer_next_ctors(defer: bool) {
 /// `soinfo::call_constructors()` is itself guarded, so calling this on a
 /// library that was never deferred (or already constructed) is harmless.
 pub fn run_deferred_ctors(lib: Library) {
+    // SAFETY: `lib.0` is a live linker handle from `dlopen` or `register`.
     unsafe { ffi::cordial_linker_run_deferred_ctors(lib.0) }
 }
 
@@ -199,10 +210,12 @@ pub fn set_realpath(lib: Library, path: &str) {
 }
 
 fn last_error() -> String {
+    // SAFETY: returns null or a pointer to the linker's NUL-terminated error buffer.
     let p = unsafe { ffi::cordial_linker_dlerror() };
     if p.is_null() {
         "unknown linker error".into()
     } else {
+        // SAFETY: `p` is non-null per the check above and NUL-terminated.
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 }
@@ -975,6 +988,8 @@ pub mod game_activity {
             // the all-null `BatteryStatus` the engine gets if a caller sets
             // nothing, which is the honest reading for "nothing was measured"
             // rather than any particular zero being mistaken for a real one.
+            // SAFETY: all-zero bit pattern is valid for all integer, float, and
+            // pointer fields of `CordialBatteryStatus`.
             unsafe { std::mem::zeroed() }
         }
     }
@@ -3569,6 +3584,7 @@ pub mod accessibility {
             return Vec::new();
         }
         let mut buf = vec![RawNode::default(); count];
+        // SAFETY: `buf` is writable for `buf.len()` `RawNode` elements.
         let written = unsafe { cordial_accessibility_snapshot(buf.as_mut_ptr(), buf.len()) };
         buf.truncate(written);
         buf.into_iter().map(Node::from).collect()
@@ -3617,6 +3633,8 @@ pub mod accessibility {
     /// `cordial_accessibility_test_seed_node`'s own doc comment in
     /// `native/accessibility.cpp` for why this exists and why it is not a
     /// second way for Roblox to reach the registry. Returns the assigned id.
+    // Matches the 8-argument `cordial_accessibility_test_seed_node` FFI signature.
+    #[allow(clippy::too_many_arguments)]
     pub fn test_seed_node(
         class_name: &str,
         text: &str,

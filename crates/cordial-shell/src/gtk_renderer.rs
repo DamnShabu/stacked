@@ -118,10 +118,12 @@ pub fn decide(
     }
 }
 
+type ProbeHandle = JoinHandle<Result<Vec<Device>, Failure>>;
+
 /// The probe, started and not yet collected. `None` when [`begin`] was not
 /// called, which is what a test binary or a client that never opens a GTK
 /// window looks like, and [`settle`] then does nothing.
-static PENDING: Mutex<Option<JoinHandle<Result<Vec<Device>, Failure>>>> = Mutex::new(None);
+static PENDING: Mutex<Option<ProbeHandle>> = Mutex::new(None);
 
 /// Why the runtime withheld Vulkan from the engine for the compositor's sake,
 /// if it did. Set by [`vulkan_withheld`], read by [`settle`].

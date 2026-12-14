@@ -391,10 +391,12 @@ extern "C" fn bionic_strerror_r(errnum: c_int, buf: *mut c_char, buflen: usize) 
 }
 
 extern "C" fn strlen_chk(s: *const c_char, _bound: usize) -> usize {
+    // SAFETY: `s` is a caller-supplied NUL-terminated C string, same contract as `strlen`.
     unsafe { strlen(s) }
 }
 
 extern "C" fn strchr_chk(s: *const c_char, c: c_int, _bound: usize) -> *mut c_char {
+    // SAFETY: `s` is a caller-supplied NUL-terminated C string, same contract as `strchr`.
     unsafe { strchr(s, c) }
 }
 
@@ -402,6 +404,7 @@ extern "C" fn strchr_chk(s: *const c_char, c: c_int, _bound: usize) -> *mut c_ch
 /// no `__strrchr_chk`, so the load stopped at "cannot locate symbol" before a
 /// single engine instruction ran. Same contract as `__strchr_chk`.
 extern "C" fn strrchr_chk(s: *const c_char, c: c_int, _bound: usize) -> *mut c_char {
+    // SAFETY: `s` is a caller-supplied NUL-terminated C string, same contract as `strrchr`.
     unsafe { strrchr(s, c) }
 }
 
@@ -412,18 +415,22 @@ extern "C" fn strncpy_chk2(
     _dst_len: usize,
     _src_len: usize,
 ) -> *mut c_char {
+    // SAFETY: `dst` has room for `n` bytes and `src` is readable up to `n` bytes or NUL.
     unsafe { strncpy(dst, src, n) }
 }
 
 extern "C" fn write_chk(fd: c_int, buf: *const c_void, count: usize, _bound: usize) -> isize {
+    // SAFETY: `buf` is readable for `count` bytes, same contract as `write`.
     unsafe { write(fd, buf, count) }
 }
 
 extern "C" fn umask_chk(mode: u32) -> u32 {
+    // SAFETY: `umask` takes a mode bitmask by value with no pointer arguments.
     unsafe { umask(mode) }
 }
 
 extern "C" fn poll_chk(fds: *mut c_void, nfds: u64, timeout: c_int, _bound: usize) -> c_int {
+    // SAFETY: `fds` points to `nfds` `pollfd` entries, same contract as `poll`.
     unsafe { poll(fds, nfds, timeout) }
 }
 
@@ -433,6 +440,7 @@ extern "C" fn readlink_chk(
     size: usize,
     _bound: usize,
 ) -> isize {
+    // SAFETY: `path` is NUL-terminated and `buf` is writable for `size` bytes.
     unsafe { readlink(path, buf, size) }
 }
 
@@ -443,6 +451,7 @@ extern "C" fn fread_chk(
     stream: *mut c_void,
     _bound: usize,
 ) -> usize {
+    // SAFETY: `ptr` is writable for `size * n` bytes and `stream` is a live `FILE*`.
     unsafe { fread(ptr, size, n, stream) }
 }
 

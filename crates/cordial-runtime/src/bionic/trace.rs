@@ -34,6 +34,7 @@ fn log(args: std::fmt::Arguments<'_>) {
         // The thread id is not decoration. Roblox runs this work on twenty-odd
         // threads, and a single interleaved sequence invites reading two
         // unrelated calls as cause and effect.
+        // SAFETY: `gettid` takes no arguments and always succeeds.
         let tid = unsafe { libc_gettid() };
         eprintln!("[{n:>6}] tid={tid} {args}");
     }
@@ -75,32 +76,38 @@ type c_ulong = u64;
 extern "C" fn t_open64(path: *const c_char, flags: c_int, mode: u32) -> c_int {
     // SAFETY: forwarding the caller's own arguments.
     let fd = unsafe { open64(path, flags, mode) };
-    log(format_args!("open64({:?}, {flags:#x}) = {fd}", unsafe { s(path) }));
+    // SAFETY: `path` is null or a NUL-terminated C string per `open64`'s contract.
+    let path_str = unsafe { s(path) };
+    log(format_args!("open64({path_str:?}, {flags:#x}) = {fd}"));
     fd
 }
 
 extern "C" fn t_openat(dirfd: c_int, path: *const c_char, flags: c_int, mode: u32) -> c_int {
     // SAFETY: forwarding the caller's own arguments.
     let fd = unsafe { openat(dirfd, path, flags, mode) };
-    log(format_args!("openat({dirfd}, {:?}, {flags:#x}) = {fd}", unsafe { s(path) }));
+    // SAFETY: `path` is null or a NUL-terminated C string per `openat`'s contract.
+    let path_str = unsafe { s(path) };
+    log(format_args!("openat({dirfd}, {path_str:?}, {flags:#x}) = {fd}"));
     fd
 }
 
 extern "C" fn t_access(path: *const c_char, mode: c_int) -> c_int {
     // SAFETY: forwarding the caller's own arguments.
     let rc = unsafe { access(path, mode) };
-    log(format_args!("access({:?}, {mode}) = {rc}", unsafe { s(path) }));
+    // SAFETY: `path` is null or a NUL-terminated C string per `access`'s contract.
+    let path_str = unsafe { s(path) };
+    log(format_args!("access({path_str:?}, {mode}) = {rc}"));
     rc
 }
 
 extern "C" fn t_getenv(name: *const c_char) -> *mut c_char {
     // SAFETY: forwarding the caller's own arguments.
     let v = unsafe { getenv(name) };
-    log(format_args!(
-        "getenv({:?}) = {:?}",
-        unsafe { s(name) },
-        unsafe { s(v) }
-    ));
+    // SAFETY: `name` is null or a NUL-terminated C string per `getenv`'s contract.
+    let name_str = unsafe { s(name) };
+    // SAFETY: `getenv` returns null or a NUL-terminated C string.
+    let val_str = unsafe { s(v) };
+    log(format_args!("getenv({name_str:?}) = {val_str:?}"));
     v
 }
 

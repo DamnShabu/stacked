@@ -270,6 +270,9 @@ fn unmute_waylands_own_errors() {
     );
 }
 
+type EditorChangedSlot = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn(&str, i32)>>>>;
+type EditorActivatedSlot = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>;
+
 /// A built, not-yet-presented shell window.
 ///
 /// Holds GTK objects, which are `Rc`-refcounted and must only ever be touched
@@ -308,11 +311,11 @@ pub struct HostWindow {
     editor_seeding: std::rc::Rc<std::cell::Cell<bool>>,
     /// What to tell when the user edits. Installed by the runtime, which owns
     /// the push to `syncTextboxTextAndCursorPosition2`.
-    editor_changed: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn(&str, i32)>>>>,
+    editor_changed: EditorChangedSlot,
     /// Called when Enter is pressed in the single-line editor, GTK's
     /// `activate`. Absent on the multi-line one on purpose: Enter there is a
     /// newline in the text, not an action. See [`Self::connect_editor_activate`].
-    editor_activated: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+    editor_activated: EditorActivatedSlot,
     /// The font family the engine draws with, once the runtime has found it in
     /// the APK. `None` until then, and `None` for ever if it is not there --
     /// see [`HostWindow::set_editor_font_family`].
@@ -948,11 +951,8 @@ impl HostWindow {
 
         let editor_css = gtk::CssProvider::new();
         let editor_seeding = std::rc::Rc::new(std::cell::Cell::new(false));
-        let editor_changed: std::rc::Rc<
-            std::cell::RefCell<Option<Box<dyn Fn(&str, i32)>>>,
-        > = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let editor_activated: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let editor_changed: EditorChangedSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let editor_activated: EditorActivatedSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
         {
             let sink = editor_activated.clone();
             editor.connect_activate(move |_| {
@@ -2644,10 +2644,12 @@ mod tests {
         assert_eq!(category.to_bytes(), b"C");
     }
 
+    type Rect = (i32, i32, i32, i32);
+
     /// The header bar is what makes the two coordinate spaces differ, so the
     /// numbers here are a real layout: a 1280x720 surface whose content starts
     /// 47px down, and an editor the engine placed 10px into that content.
-    fn layout() -> ((i32, i32), (i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    fn layout() -> ((i32, i32), Rect, Rect) {
         ((1280, 720), (0, 47, 1280, 673), (332, 10, 592, 36))
     }
 
