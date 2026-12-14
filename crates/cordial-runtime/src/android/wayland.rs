@@ -732,13 +732,17 @@ struct WlClient {
 // library that is dlopen'd once and never closed, exactly like `Xlib` in
 // `window.rs`.
 unsafe impl Send for WlClient {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for WlClient {}
 
 struct WlEgl {
     create: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut c_void,
     resize: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int),
 }
+// SAFETY: every field is a function pointer into `libwayland-egl`, dlopen'd
+// once and never closed.
 unsafe impl Send for WlEgl {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for WlEgl {}
 
 struct Xkb {
@@ -760,7 +764,10 @@ struct Xkb {
     state_key_get_utf8: unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
     state_mod_index_is_active: unsafe extern "C" fn(*mut c_void, u32, u32) -> c_int,
 }
+// SAFETY: every field is a function pointer into `libxkbcommon`, dlopen'd once
+// and never closed.
 unsafe impl Send for Xkb {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for Xkb {}
 
 const RTLD_NOW: c_int = 2;
@@ -782,16 +789,17 @@ impl WlClient {
             return Err("libwayland-client.so.0 is not available".into());
         }
         macro_rules! sym {
-            ($name:literal) => {{
+            ($name:literal, $ty:ty) => {{
                 let name = CString::new($name).unwrap();
-                // SAFETY: the handle is open and the name is one of
-                // libwayland-client's documented exports (function or data
-                // symbol), so the transmuted type is the one that name has.
+                // SAFETY: `lib` is an open handle from `dlopen` above and `name`
+                // is NUL-terminated.
                 let p = unsafe { dlsym(lib, name.as_ptr()) };
                 if p.is_null() {
                     return Err(format!("libwayland-client has no {}", $name));
                 }
-                unsafe { std::mem::transmute(p) }
+                // SAFETY: `$name` is one of libwayland-client's documented
+                // exports (function or data symbol) with ABI `$ty`.
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         Ok(WlClient {
@@ -799,29 +807,50 @@ impl WlClient {
             // process is GTK's, and opening a second would give the engine a
             // surface whose buffers can never be attached to the window's. See
             // the module doc.
-            get_fd: sym!("wl_display_get_fd"),
-            flush: sym!("wl_display_flush"),
-            dispatch_pending: sym!("wl_display_dispatch_pending"),
-            prepare_read: sym!("wl_display_prepare_read"),
-            read_events: sym!("wl_display_read_events"),
-            cancel_read: sym!("wl_display_cancel_read"),
-            roundtrip: sym!("wl_display_roundtrip"),
-            marshal_flags: sym!("wl_proxy_marshal_flags"),
-            add_listener: sym!("wl_proxy_add_listener"),
-            get_version: sym!("wl_proxy_get_version"),
-            set_user_data: sym!("wl_proxy_set_user_data"),
-            get_error: sym!("wl_display_get_error"),
-            get_protocol_error: sym!("wl_display_get_protocol_error"),
-            registry_interface: sym!("wl_registry_interface"),
-            compositor_interface: sym!("wl_compositor_interface"),
-            subcompositor_interface: sym!("wl_subcompositor_interface"),
-            subsurface_interface: sym!("wl_subsurface_interface"),
-            surface_interface: sym!("wl_surface_interface"),
-            seat_interface: sym!("wl_seat_interface"),
-            pointer_interface: sym!("wl_pointer_interface"),
-            keyboard_interface: sym!("wl_keyboard_interface"),
-            touch_interface: sym!("wl_touch_interface"),
-            region_interface: sym!("wl_region_interface"),
+            get_fd: sym!("wl_display_get_fd", unsafe extern "C" fn(*mut c_void) -> c_int),
+            flush: sym!("wl_display_flush", unsafe extern "C" fn(*mut c_void) -> c_int),
+            dispatch_pending: sym!(
+                "wl_display_dispatch_pending",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            prepare_read: sym!(
+                "wl_display_prepare_read",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            read_events: sym!(
+                "wl_display_read_events",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            cancel_read: sym!(
+                "wl_display_cancel_read",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            roundtrip: sym!("wl_display_roundtrip", unsafe extern "C" fn(*mut c_void) -> c_int),
+            marshal_flags: sym!("wl_proxy_marshal_flags", ProxyMarshalFlags),
+            add_listener: sym!(
+                "wl_proxy_add_listener",
+                unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int
+            ),
+            get_version: sym!("wl_proxy_get_version", unsafe extern "C" fn(*mut c_void) -> u32),
+            set_user_data: sym!(
+                "wl_proxy_set_user_data",
+                unsafe extern "C" fn(*mut c_void, *mut c_void)
+            ),
+            get_error: sym!("wl_display_get_error", unsafe extern "C" fn(*mut c_void) -> c_int),
+            get_protocol_error: sym!(
+                "wl_display_get_protocol_error",
+                unsafe extern "C" fn(*mut c_void, *mut *const WlInterface, *mut u32) -> u32
+            ),
+            registry_interface: sym!("wl_registry_interface", *const WlInterface),
+            compositor_interface: sym!("wl_compositor_interface", *const WlInterface),
+            subcompositor_interface: sym!("wl_subcompositor_interface", *const WlInterface),
+            subsurface_interface: sym!("wl_subsurface_interface", *const WlInterface),
+            surface_interface: sym!("wl_surface_interface", *const WlInterface),
+            seat_interface: sym!("wl_seat_interface", *const WlInterface),
+            pointer_interface: sym!("wl_pointer_interface", *const WlInterface),
+            keyboard_interface: sym!("wl_keyboard_interface", *const WlInterface),
+            touch_interface: sym!("wl_touch_interface", *const WlInterface),
+            region_interface: sym!("wl_region_interface", *const WlInterface),
         })
     }
 }
@@ -834,16 +863,29 @@ impl WlEgl {
             return Err("libwayland-egl.so.1 is not available".into());
         }
         macro_rules! sym {
-            ($name:literal) => {{
+            ($name:literal, $ty:ty) => {{
                 let name = CString::new($name).unwrap();
+                // SAFETY: `lib` is an open handle from `dlopen` above and `name`
+                // is NUL-terminated.
                 let p = unsafe { dlsym(lib, name.as_ptr()) };
                 if p.is_null() {
                     return Err(format!("libwayland-egl has no {}", $name));
                 }
-                unsafe { std::mem::transmute(p) }
+                // SAFETY: `$name` is one of libwayland-egl's documented exports
+                // with ABI `$ty`.
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
-        Ok(WlEgl { create: sym!("wl_egl_window_create"), resize: sym!("wl_egl_window_resize") })
+        Ok(WlEgl {
+            create: sym!(
+                "wl_egl_window_create",
+                unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut c_void
+            ),
+            resize: sym!(
+                "wl_egl_window_resize",
+                unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int)
+            ),
+        })
     }
 }
 
@@ -863,27 +905,49 @@ impl Xkb {
             return Err("libxkbcommon.so.0 is not available".into());
         }
         macro_rules! sym {
-            ($name:literal) => {{
+            ($name:literal, $ty:ty) => {{
                 let name = CString::new($name).unwrap();
+                // SAFETY: `lib` is an open handle from `dlopen` above and `name`
+                // is NUL-terminated.
                 let p = unsafe { dlsym(lib, name.as_ptr()) };
                 if p.is_null() {
                     return Err(format!("libxkbcommon has no {}", $name));
                 }
-                unsafe { std::mem::transmute(p) }
+                // SAFETY: `$name` is one of libxkbcommon's documented exports
+                // with ABI `$ty`.
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         Ok(Xkb {
-            context_new: sym!("xkb_context_new"),
-            context_unref: sym!("xkb_context_unref"),
-            keymap_new_from_string: sym!("xkb_keymap_new_from_string"),
-            keymap_unref: sym!("xkb_keymap_unref"),
-            keymap_mod_get_index: sym!("xkb_keymap_mod_get_index"),
-            state_new: sym!("xkb_state_new"),
-            state_unref: sym!("xkb_state_unref"),
-            state_update_mask: sym!("xkb_state_update_mask"),
-            state_key_get_one_sym: sym!("xkb_state_key_get_one_sym"),
-            state_key_get_utf8: sym!("xkb_state_key_get_utf8"),
-            state_mod_index_is_active: sym!("xkb_state_mod_index_is_active"),
+            context_new: sym!("xkb_context_new", unsafe extern "C" fn(u32) -> *mut c_void),
+            context_unref: sym!("xkb_context_unref", unsafe extern "C" fn(*mut c_void)),
+            keymap_new_from_string: sym!(
+                "xkb_keymap_new_from_string",
+                unsafe extern "C" fn(*mut c_void, *const c_char, u32, u32) -> *mut c_void
+            ),
+            keymap_unref: sym!("xkb_keymap_unref", unsafe extern "C" fn(*mut c_void)),
+            keymap_mod_get_index: sym!(
+                "xkb_keymap_mod_get_index",
+                unsafe extern "C" fn(*mut c_void, *const c_char) -> u32
+            ),
+            state_new: sym!("xkb_state_new", unsafe extern "C" fn(*mut c_void) -> *mut c_void),
+            state_unref: sym!("xkb_state_unref", unsafe extern "C" fn(*mut c_void)),
+            state_update_mask: sym!(
+                "xkb_state_update_mask",
+                unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> u32
+            ),
+            state_key_get_one_sym: sym!(
+                "xkb_state_key_get_one_sym",
+                unsafe extern "C" fn(*mut c_void, u32) -> u32
+            ),
+            state_key_get_utf8: sym!(
+                "xkb_state_key_get_utf8",
+                unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int
+            ),
+            state_mod_index_is_active: sym!(
+                "xkb_state_mod_index_is_active",
+                unsafe extern "C" fn(*mut c_void, u32, u32) -> c_int
+            ),
         })
     }
 }
@@ -1102,6 +1166,7 @@ struct XkbState {
 // on `pump_input_events` never running concurrently with itself); the
 // pointers are opaque libxkbcommon handles this runtime owns exclusively.
 unsafe impl Send for XkbState {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for XkbState {}
 
 /// The GTK window the engine's surface hangs under.
@@ -1117,6 +1182,7 @@ struct HostWindowCell(cordial_shell::host_window::HostWindow);
 // through `&WaylandWindow`, whose other users (Mesa's EGL/Vulkan paths, from
 // the engine's render thread) never call the methods that go through here.
 unsafe impl Send for HostWindowCell {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for HostWindowCell {}
 
 /// The unmapped `GdkSurface` [`attach_touch_stand_in`] makes. GTK refcounts
@@ -1127,7 +1193,11 @@ struct TouchStandIn(#[allow(dead_code)] gtk4::gdk::Surface);
 // SAFETY: see above -- created on the thread that called `open`, never used
 // again, and not dropped before the process exits.
 unsafe impl Send for TouchStandIn {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for TouchStandIn {}
+
+type TextOverlayCacheEntry =
+    (u32, u64, String, i32, cordial_linker_sys::game_activity::RawTextBoxInfo);
 
 pub struct WaylandWindow {
     wl: WlClient,
@@ -1257,8 +1327,7 @@ pub struct WaylandWindow {
     /// Whether the compositor has `wp_presentation`, so GDK's frame timings can
     /// say a frame reached the screen.
     presentation_reported: bool,
-    text_overlay_cache:
-        Mutex<Option<(u32, u64, String, i32, cordial_linker_sys::game_activity::RawTextBoxInfo)>>,
+    text_overlay_cache: Mutex<Option<TextOverlayCacheEntry>>,
     /// What `nativeGetTextBoxInfo` last said, for the focus generation it said
     /// it about. See [`WaylandWindow::polled_textbox_info`] — this exists so
     /// the ticks between polls keep drawing the editor where the last poll put
@@ -1269,6 +1338,8 @@ pub struct WaylandWindow {
     last_placement: Mutex<Option<LastPlacement>>,
 }
 
+pub(crate) type EditorRect = (f32, f32, f32, f32, &'static str);
+
 /// Where the editor was last actually put, for anything outside the pump that
 /// needs to know -- which today is the development control surface.
 ///
@@ -1278,8 +1349,7 @@ pub struct WaylandWindow {
 /// editor sits correctly on the box from a polled answer. A test that read the
 /// spec would conclude the editor was nowhere, which is what happened on
 /// 2026-08-25 before this existed.
-pub(crate) static LAST_EDITOR_RECT: Mutex<Option<(f32, f32, f32, f32, &'static str)>> =
-    Mutex::new(None);
+pub(crate) static LAST_EDITOR_RECT: Mutex<Option<EditorRect>> = Mutex::new(None);
 
 /// Which source put the editor where it is.
 ///
@@ -1378,6 +1448,7 @@ struct PolledTextBoxInfo {
 // "must never block" constraint `window.rs` documents for X11) or a host
 // library handle from a library this runtime never closes.
 unsafe impl Send for WaylandWindow {}
+// SAFETY: same invariant as `Send` above.
 unsafe impl Sync for WaylandWindow {}
 
 static WINDOW: OnceLock<WaylandWindow> = OnceLock::new();
@@ -1617,6 +1688,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // also dispatches whatever GTK had waiting. That is fine — it is the same
     // thread GTK's main loop runs on — but it is why nothing here may assume
     // it is the only code touching the connection.
+    // SAFETY: `display` is GDK's live `wl_display` proxy and
+    // `wl.registry_interface` is `libwayland-client`'s exported interface table;
+    // `get_registry` takes one `new_id` argument.
     let registry = unsafe {
         (wl.marshal_flags)(
             display,
@@ -1645,6 +1719,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // fire — a global has to arrive that this file matches on — which is why
     // it is worth fixing now rather than after it does.
     let globals: &'static mut Globals = Box::leak(Box::new(Globals::default()));
+    // SAFETY: `registry` is a live `wl_registry` proxy, `REGISTRY_LISTENER` is
+    // `'static` and covers both `wl_registry` events, and `globals` was leaked
+    // above so it outlives the listener.
     unsafe {
         (wl.add_listener)(
             registry,
@@ -1684,27 +1761,33 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         );
     }
 
-    let bind = |name: u32, want_version: u32, target_ver: u32, interface: &WlInterface, iface_name: &str| unsafe {
+    let bind = |name: u32, want_version: u32, target_ver: u32, interface: &WlInterface, iface_name: &str| {
         let version = want_version.min(target_ver);
         let iface_c = CString::new(iface_name).unwrap();
-        (wl.marshal_flags)(
-            registry,
-            WL_REGISTRY_BIND,
-            interface as *const WlInterface,
-            version,
-            0,
-            name,
-            iface_c.as_ptr(),
-            version,
-            std::ptr::null_mut::<c_void>(),
-        )
+        // SAFETY: `registry` is a live `wl_registry` proxy, `interface` is a
+        // `'static` `WlInterface` matching `iface_name`, and `(name, iface_c,
+        // version, NULL)` matches `wl_registry.bind`'s `"usun"` signature.
+        unsafe {
+            (wl.marshal_flags)(
+                registry,
+                WL_REGISTRY_BIND,
+                interface as *const WlInterface,
+                version,
+                0,
+                name,
+                iface_c.as_ptr(),
+                version,
+                std::ptr::null_mut::<c_void>(),
+            )
+        }
     };
 
-    // SAFETY (this whole block): every proxy bound below comes from a global
-    // this same roundtrip just confirmed exists, at a version clamped to
-    // what the compositor actually advertised. Binding a global GTK has also
-    // bound is ordinary — a global may be bound any number of times, and the
-    // resulting objects are independent.
+    // Every proxy bound below comes from a global this same roundtrip just
+    // confirmed exists, at a version clamped to what the compositor actually
+    // advertised. Binding a global GTK has also bound is ordinary — a global
+    // may be bound any number of times, and the resulting objects are
+    // independent.
+    // SAFETY: `wl.compositor_interface` is `libwayland-client`'s static interface table.
     let compositor = bind(compositor_name, 1, compositor_ver, unsafe { &*wl.compositor_interface }, "wl_compositor");
     if compositor.is_null() {
         return Err("binding wl_compositor failed".into());
@@ -1713,12 +1796,14 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         subcompositor_name,
         1,
         subcompositor_ver,
+        // SAFETY: `wl.subcompositor_interface` is `libwayland-client`'s static interface table.
         unsafe { &*wl.subcompositor_interface },
         "wl_subcompositor",
     );
     if subcompositor.is_null() {
         return Err("binding wl_subcompositor failed".into());
     }
+    // SAFETY: `wl.seat_interface` is `libwayland-client`'s static interface table.
     let seat = bind(seat_name, 1, seat_ver, unsafe { &*wl.seat_interface }, "wl_seat");
     if seat.is_null() {
         return Err("binding wl_seat failed".into());
@@ -1739,6 +1824,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     //
     // which is the whole reason headless runs were impossible. The roundtrip is
     // what makes the answer usable here rather than three frames later.
+    // SAFETY: `seat` is a live `wl_seat` proxy bound above, `SEAT_LISTENER` is
+    // `'static` and covers both `wl_seat` events, and `display` is GDK's live
+    // `wl_display`.
     unsafe {
         (wl.add_listener)(
             seat,
@@ -1764,6 +1852,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // GTK's toplevel. No `xdg_surface`, no configure handshake, no ack — a
     // subsurface has no size of its own to negotiate, it is whatever its
     // buffer is, wherever its parent says.
+    // SAFETY: `compositor` is a live `wl_compositor` proxy, `wl.surface_interface`
+    // is `libwayland-client`'s static interface table, and `create_surface`
+    // takes one `new_id` argument.
     let surface = unsafe {
         (wl.marshal_flags)(
             compositor,
@@ -1778,6 +1869,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         return Err("wl_compositor.create_surface failed".into());
     }
     let touch_stand_in = attach_touch_stand_in(&wl, &host, surface);
+    // SAFETY: `subcompositor` is a live `wl_subcompositor` proxy, `surface` and
+    // `parent_surface` are live `wl_surface` proxies on the same display, and
+    // `(NULL, surface, parent_surface)` matches `get_subsurface`'s `"noo"` signature.
     let subsurface = unsafe {
         (wl.marshal_flags)(
             subcompositor,
@@ -1793,6 +1887,8 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     if subsurface.is_null() {
         return Err("wl_subcompositor.get_subsurface failed".into());
     }
+    // SAFETY: `subsurface` and `surface` are live proxies created above, and the
+    // arguments match `set_desync`, `set_position` (`ii`), and `commit`.
     unsafe {
         // Desync is what makes the engine's own commits take effect when the
         // engine makes them. A subsurface is created *synchronised*, meaning
@@ -1826,6 +1922,8 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // agent's run wants and is a great deal better than dying at startup.
     let caps = SEAT_CAPS.load(Ordering::SeqCst);
     let pointer = if caps & WL_SEAT_CAPABILITY_POINTER != 0 {
+        // SAFETY: `seat` is a live `wl_seat` proxy advertising pointer
+        // capability, and `get_pointer` takes one `new_id` argument.
         unsafe {
             (wl.marshal_flags)(seat, WL_SEAT_GET_POINTER, wl.pointer_interface, 1, 0, std::ptr::null_mut::<c_void>())
         }
@@ -1834,6 +1932,8 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         std::ptr::null_mut()
     };
     let keyboard = if caps & WL_SEAT_CAPABILITY_KEYBOARD != 0 {
+        // SAFETY: `seat` is a live `wl_seat` proxy advertising keyboard
+        // capability, and `get_keyboard` takes one `new_id` argument.
         unsafe {
             (wl.marshal_flags)(seat, WL_SEAT_GET_KEYBOARD, wl.keyboard_interface, 1, 0, std::ptr::null_mut::<c_void>())
         }
@@ -1874,6 +1974,8 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // listeners, because `bind_touch` -- which is what a hot-plugged screen
     // goes through -- needs the window to exist and this does not yet.
     let touch = if caps & WL_SEAT_CAPABILITY_TOUCH != 0 && !super::input::no_touch() {
+        // SAFETY: `seat` is a live `wl_seat` proxy advertising touch
+        // capability, and `get_touch` takes one `new_id` argument.
         unsafe {
             (wl.marshal_flags)(seat, WL_SEAT_GET_TOUCH, wl.touch_interface, 1, 0, std::ptr::null_mut::<c_void>())
         }
@@ -1939,6 +2041,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         // compositor was not speaking.
         // SAFETY: `mgr`/`seat` are live proxies bound above.
         let version = unsafe { (wl.get_version)(mgr) };
+        // SAFETY: `mgr` and `seat` are live proxies bound above,
+        // `TEXT_INPUT_INTERFACE` is `'static`, and `(NULL, seat)` matches
+        // `get_text_input`'s `"no"` signature.
         let ti = unsafe {
             (wl.marshal_flags)(
                 mgr,
@@ -1953,6 +2058,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         (!ti.is_null()).then_some(ti)
     });
 
+    // SAFETY: `display` is GDK's live `wl_display` connection.
     let conn_fd = unsafe { (wl.get_fd)(display) };
 
     let egl = match WlEgl::load() {
@@ -2096,6 +2202,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     }
 
     // Listeners that dereference `current()` can only be installed now.
+    // SAFETY: `WINDOW` is initialised above, every non-null proxy was created
+    // in `open` on `display`, and every listener struct is `'static` and
+    // matches its interface's events.
     unsafe {
         if !pointer.is_null() {
             (host.wl.add_listener)(pointer, &POINTER_LISTENER as *const PointerListener as *const c_void, std::ptr::null_mut());
@@ -3958,7 +4067,7 @@ unsafe extern "C" fn pointer_enter(
 ) {
     let Some(w) = current() else { return };
     let on_canvas = std::ptr::eq(surface, w.surface);
-    let via_parent = !on_canvas && std::ptr::eq(surface, w.parent_surface) && parent_is_canvas(&w);
+    let via_parent = !on_canvas && std::ptr::eq(surface, w.parent_surface) && parent_is_canvas(w);
     let ours = on_canvas || via_parent;
     POINTER_ON_CANVAS.store(ours, Ordering::Release);
     POINTER_VIA_PARENT.store(via_parent, Ordering::Release);
@@ -4005,7 +4114,7 @@ unsafe extern "C" fn pointer_enter(
     // Only the toplevel route needs moving, and in fullscreen the offset is
     // whatever `placed_at` says rather than assumed to be zero.
     let (x, y) = (fixed_to_f32(x), fixed_to_f32(y));
-    let (x, y) = if via_parent { parent_to_canvas(&w, x, y) } else { (x, y) };
+    let (x, y) = if via_parent { parent_to_canvas(w, x, y) } else { (x, y) };
     w.dispatch_pointer_motion(x, y);
 }
 unsafe extern "C" fn pointer_leave(_data: *mut c_void, _pointer: *mut c_void, _serial: u32, _surface: *mut c_void) {
@@ -4033,12 +4142,12 @@ unsafe extern "C" fn pointer_motion(_data: *mut c_void, _pointer: *mut c_void, _
         return;
     }
     if let Some(w) = current() {
-        if dialog_in_front(&w) || !pointer_is_engines(&w) {
+        if dialog_in_front(w) || !pointer_is_engines(w) {
             return;
         }
         let (x, y) = (fixed_to_f32(x), fixed_to_f32(y));
         let (x, y) = if POINTER_VIA_PARENT.load(Ordering::Acquire) {
-            parent_to_canvas(&w, x, y)
+            parent_to_canvas(w, x, y)
         } else {
             (x, y)
         };
@@ -4970,10 +5079,6 @@ fn no_fullscreen_confine() -> bool {
     })
 }
 
-/// [`on_hyprland`], read once. Hyprland routes pointer focus differently
-/// enough to need its own answers -- see `confine_pointer`,
-/// `parent_is_canvas` and `constrain_toplevel`.
-
 unsafe extern "C" fn relative_pointer_motion(
     _data: *mut c_void,
     _rp: *mut c_void,
@@ -5038,7 +5143,7 @@ unsafe extern "C" fn relative_pointer_motion(
     // already gone false for it. Checking the order the other way round would
     // read as more careful and change nothing, since the branch it would be
     // "protecting" cannot be entered either way.
-    if dialog_in_front(&w) {
+    if dialog_in_front(w) {
         return;
     }
     // `zwp_relative_pointer_v1.relative_motion` carries two pairs: `dx`/`dy`,
@@ -6038,6 +6143,7 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
         return;
     };
     if format != XKB_KEYMAP_FORMAT_TEXT_V1 {
+        // SAFETY: `fd` was received from `wl_keyboard.keymap` and is owned here.
         unsafe { close(fd) };
         return;
     }
@@ -6047,6 +6153,7 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
     // the protocol's stated contract for this event.
     let map = unsafe { mmap(std::ptr::null_mut(), size as usize, 1 /* PROT_READ */, 2 /* MAP_PRIVATE */, fd, 0) };
     if map == MAP_FAILED {
+        // SAFETY: `fd` is still open and owned here after `mmap` failed.
         unsafe { close(fd) };
         return;
     }
@@ -6055,6 +6162,8 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
         Ok(x) => x,
         Err(e) => {
             super::trace(format_args!("wayland: {e}"));
+            // SAFETY: `map` is a valid mapping of `size` bytes from `mmap` above
+            // and `fd` is still open and owned here.
             unsafe {
                 munmap(map, size as usize);
                 close(fd);
@@ -6062,16 +6171,19 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
             return;
         }
     };
-    // SAFETY: `map` points at `size` bytes of the compositor-supplied keymap
-    // text, which `wl_keyboard.keymap` documents as NUL-terminated.
+    // SAFETY: `xkb.context_new` is a valid libxkbcommon function taking only flags.
     let context = unsafe { (xkb.context_new)(XKB_CONTEXT_NO_FLAGS) };
     let keymap = if context.is_null() {
         std::ptr::null_mut()
     } else {
+        // SAFETY: `context` is non-null and `map` points at `size` bytes of
+        // NUL-terminated keymap text per `wl_keyboard.keymap`'s contract.
         unsafe {
             (xkb.keymap_new_from_string)(context, map as *const c_char, XKB_KEYMAP_FORMAT_TEXT_V1, 0)
         }
     };
+    // SAFETY: `map` is the `mmap` allocation of `size` bytes above and `fd` is
+    // still open and owned here.
     unsafe {
         munmap(map, size as usize);
         close(fd);
@@ -6079,12 +6191,15 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
     if keymap.is_null() {
         super::trace(format_args!("wayland: xkb_keymap_new_from_string failed"));
         if !context.is_null() {
+            // SAFETY: `context` is non-null and owned here.
             unsafe { (xkb.context_unref)(context) };
         }
         return;
     }
+    // SAFETY: `keymap` is a non-null `xkb_keymap` created above.
     let state = unsafe { (xkb.state_new)(keymap) };
     if state.is_null() {
+        // SAFETY: `keymap` and `context` are non-null handles created above.
         unsafe {
             (xkb.keymap_unref)(keymap);
             (xkb.context_unref)(context);
@@ -6092,6 +6207,7 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
         return;
     }
 
+    // SAFETY: `keymap` is a live `xkb_keymap` and `name` is a valid NUL-terminated string.
     let mod_index = |name: &CStr| unsafe { (xkb.keymap_mod_get_index)(keymap, name.as_ptr()) };
     let new = XkbState {
         shift_idx: mod_index(c"Shift"),
@@ -6108,6 +6224,8 @@ unsafe extern "C" fn keyboard_keymap(_data: *mut c_void, _kb: *mut c_void, forma
     if let Some(old) = slot.take() {
         // A keymap change mid-session (layout switch) — release the old
         // one rather than leaking it.
+        // SAFETY: `old` was just taken out of `w.xkb` under its mutex, so
+        // nothing else holds or accesses these live libxkbcommon handles.
         unsafe {
             (old.xkb.state_unref)(old.state);
             (old.xkb.keymap_unref)(old.keymap);
@@ -6473,6 +6591,8 @@ impl WaylandWindow {
             // SAFETY: `xk.state` is live for as long as `guard` is held.
             let keysym = unsafe { (xk.xkb.state_key_get_one_sym)(xk.state, xkbcode) } as std::ffi::c_ulong;
             let mut text_buf = [0u8; 8];
+            // SAFETY: `xk.state` is live while `guard` is held, and `text_buf`
+            // is a valid writable buffer of `text_buf.len()` bytes.
             let n = unsafe {
                 (xk.xkb.state_key_get_utf8)(xk.state, xkbcode, text_buf.as_mut_ptr() as *mut c_char, text_buf.len())
             };
@@ -6997,10 +7117,14 @@ impl WaylandWindow {
         }
         self.send_surrounding_text();
         self.send_cursor_rectangle();
+        // SAFETY: `self.text_input` is non-null (checked by `sync_ime_focus`)
+        // and `commit` takes 0 arguments.
         unsafe { (self.wl.marshal_flags)(self.text_input, TEXT_INPUT_COMMIT, std::ptr::null(), 1, 0) };
     }
 
     fn ime_disable(&self) {
+        // SAFETY: `self.text_input` is non-null (checked by the only caller,
+        // `sync_ime_focus`), and `disable`/`commit` each take 0 arguments.
         unsafe {
             (self.wl.marshal_flags)(self.text_input, TEXT_INPUT_DISABLE, std::ptr::null(), 1, 0);
             (self.wl.marshal_flags)(self.text_input, TEXT_INPUT_COMMIT, std::ptr::null(), 1, 0);
@@ -7020,6 +7144,9 @@ impl WaylandWindow {
         // The protocol caps surrounding text at 4000 bytes; Roblox's login
         // fields are nowhere near that, so no truncation is implemented.
         let Ok(cstr) = CString::new(text) else { return };
+        // SAFETY: `self.text_input` is non-null (checked by `sync_ime_focus`),
+        // `cstr` is a valid NUL-terminated C string alive for the call, and
+        // `(cstr, caret_byte, caret_byte)` matches `set_surrounding_text`'s `"sii"`.
         unsafe {
             (self.wl.marshal_flags)(
                 self.text_input,
@@ -7053,6 +7180,8 @@ impl WaylandWindow {
     fn send_cursor_rectangle(&self) {
         let (x, y) = self.pointer_position();
         let (ox, oy) = *self.placed_at.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: `self.text_input` is non-null (checked by `sync_ime_focus`)
+        // and the four `i32` arguments match `set_cursor_rectangle`'s `"iiii"`.
         unsafe {
             (self.wl.marshal_flags)(
                 self.text_input,
@@ -7292,10 +7421,11 @@ static NO_CONTENT_RECT: AtomicBool = AtomicBool::new(false);
 /// prevent.
 static EVER_PLACED: AtomicBool = AtomicBool::new(false);
 
+type PendingResize = ((i32, i32), std::time::Instant, std::time::Instant);
+
 /// A canvas size waiting to settle: the size, when it was first seen at that
 /// value, and when the current run of changes began. See `resize_due`.
-static RESIZE_PENDING: Mutex<Option<((i32, i32), std::time::Instant, std::time::Instant)>> =
-    Mutex::new(None);
+static RESIZE_PENDING: Mutex<Option<PendingResize>> = Mutex::new(None);
 /// How long a size must hold before the engine is told. Longer than one
 /// animation frame at any refresh rate, short enough not to be seen.
 const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
@@ -7431,10 +7561,12 @@ impl WaylandWindow {
         //
         // SAFETY: `self.display` is live for the process's lifetime.
         if unsafe { (self.wl.prepare_read)(self.display) } != 0 {
+            // SAFETY: `self.display` is live for the process's lifetime.
             unsafe { (self.wl.dispatch_pending)(self.display) };
             self.reconcile_pointer_buttons();
             return;
         }
+        // SAFETY: `self.display` is live for the process's lifetime.
         unsafe { (self.wl.flush)(self.display) };
 
         let mut pfd = PollFd { fd: self.conn_fd, events: POLLIN, revents: 0 };
@@ -7449,6 +7581,7 @@ impl WaylandWindow {
             // SAFETY: as above — cancels the reservation instead of using it.
             unsafe { (self.wl.cancel_read)(self.display) };
         }
+        // SAFETY: `self.display` is live for the process's lifetime.
         unsafe { (self.wl.dispatch_pending)(self.display) };
         self.report_display_error();
         // After the batch, not inside `pointer_leave`: see
@@ -7496,6 +7629,8 @@ impl WaylandWindow {
         }
         let mut interface: *const WlInterface = std::ptr::null();
         let mut id: u32 = 0;
+        // SAFETY: `self.display` is live for the process's lifetime, and
+        // `interface`/`id` are valid writable out-pointers for the call.
         let code = unsafe { (self.wl.get_protocol_error)(self.display, &mut interface, &mut id) };
         // 71 is EPROTO: the compositor sent `wl_display.error`, and then
         // `interface`/`id`/`code` are populated. Any other errno means
