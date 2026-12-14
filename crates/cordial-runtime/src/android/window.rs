@@ -48,6 +48,7 @@ type Display = *mut c_void;
 type Window = c_ulong;
 
 struct Xlib {
+    init_threads: unsafe extern "C" fn() -> c_int,
     open_display: unsafe extern "C" fn(*const c_char) -> Display,
     default_root_window: unsafe extern "C" fn(Display) -> Window,
     create_simple_window: unsafe extern "C" fn(
@@ -157,6 +158,7 @@ impl Xlib {
             }};
         }
         Ok(Xlib {
+            init_threads: sym!("XInitThreads", unsafe extern "C" fn() -> c_int),
             open_display: sym!("XOpenDisplay", unsafe extern "C" fn(*const c_char) -> Display),
             default_root_window: sym!(
                 "XDefaultRootWindow",
@@ -508,12 +510,16 @@ struct Geometry {
     format: i32,
 }
 
+#[repr(C, align(8))]
+struct Aligned<const N: usize>([u8; N]);
+
 // SAFETY: `display` is an open Xlib `Display*` that lives for the process and
 // holds no Rust thread-local state; all other fields are `Send`.
 unsafe impl Send for HostWindow {}
-// SAFETY: UNVERIFIED -- `self.display` is shared via `WINDOW` (`OnceLock`) and
-// `egl_native_display()` across the pump thread, render thread (EGL/Vulkan), and
-// `devctl` thread (`set_fullscreen`), without `XInitThreads` or a lock serialising Xlib calls.
+// SAFETY: `XInitThreads` is called once before `XOpenDisplay` (and before any
+// other Xlib call on the X11 path), enabling Xlib's internal per-Display
+// locking across the pump, render (EGL/Vulkan), and `devctl` (`set_fullscreen`)
+// threads; all mutable fields in `HostWindow` use `Mutex` or atomics.
 unsafe impl Sync for HostWindow {}
 
 static WINDOW: OnceLock<HostWindow> = OnceLock::new();
@@ -708,6 +714,13 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
     }
     let xlib = Xlib::load()?;
 
+    // libX11 1.8+ does this itself, and older ones (Ubuntu 22.04 ships 1.7.5) are not thread-safe without it.
+    static INIT_THREADS: std::sync::Once = std::sync::Once::new();
+    INIT_THREADS.call_once(|| {
+        // SAFETY: called once before `XOpenDisplay` and before any other in-process Xlib call on the X11 path.
+        unsafe { (xlib.init_threads)() };
+    });
+
     // SAFETY: a null display name means $DISPLAY, per Xlib's contract.
     let display = unsafe { (xlib.open_display)(std::ptr::null()) };
     if display.is_null() {
@@ -762,9 +775,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
     // corner of the screen.
     let (width, height) = (place.width as u32, place.height as u32);
 
-    // SAFETY: UNVERIFIED -- `display` is open and non-null and Xlib hint/string
-    // arguments are live for each call, but `msg: [u8; 96]` only guarantees
-    // 1-byte alignment while `send` writes `c_int`/`c_ulong`/`c_long` through cast pointers.
+    // SAFETY: `display` is open and non-null, Xlib hint/string arguments are
+    // live for each call, and `msg` is `Aligned<96>` (8-byte aligned, 96 bytes)
+    // so every `c_int`/`c_ulong`/`c_long`/`usize` write is aligned and in bounds.
     let (window, conn_fd, wm_protocols, wm_delete_window) = unsafe {
         let root = (xlib.default_root_window)(display);
         let w = (xlib.create_simple_window)(display, root, ox, oy, width, height, 0, 0, 0);
@@ -894,10 +907,10 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
 
         // An XClientMessageEvent, laid out by hand. Xlib's XEvent union is
         // large and only the leading fields matter here.
-        let mut msg = [0u8; 96];
+        let mut msg = Aligned([0u8; 96]);
         let mut send = |message_type: c_ulong, data: [c_long; 5]| {
-            msg.fill(0);
-            let p = msg.as_mut_ptr();
+            msg.0.fill(0);
+            let p = msg.0.as_mut_ptr();
             *(p as *mut c_int) = CLIENT_MESSAGE;
             *(p.add(8) as *mut c_ulong) = 1; // serial
             *(p.add(16) as *mut c_int) = 1; // send_event
@@ -911,7 +924,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
             (xlib.send_event)(
                 display, root, 0,
                 SUBSTRUCTURE_REDIRECT | SUBSTRUCTURE_NOTIFY,
-                msg.as_mut_ptr() as *mut c_void,
+                msg.0.as_mut_ptr() as *mut c_void,
             );
         };
 
@@ -1063,8 +1076,8 @@ impl HostWindow {
             const CLIENT_MESSAGE: c_int = 33;
             const SUBSTRUCTURE_REDIRECT: c_long = 1 << 20;
             const SUBSTRUCTURE_NOTIFY: c_long = 1 << 19;
-            let mut msg = [0u8; 96];
-            let p = msg.as_mut_ptr();
+            let mut msg = Aligned([0u8; 96]);
+            let p = msg.0.as_mut_ptr();
             *(p as *mut c_int) = CLIENT_MESSAGE;
             *(p.add(8) as *mut c_ulong) = 1;
             *(p.add(16) as *mut c_int) = 1;
@@ -1080,7 +1093,7 @@ impl HostWindow {
                 root,
                 0,
                 SUBSTRUCTURE_REDIRECT | SUBSTRUCTURE_NOTIFY,
-                msg.as_mut_ptr() as *mut c_void,
+                msg.0.as_mut_ptr() as *mut c_void,
             );
             (xlib.flush)(self.display);
             set_compositor_bypass(xlib, self.display, self.window, on);
@@ -1320,9 +1333,9 @@ impl HostWindow {
             state.saved_root = saved_root;
         }
 
-        // SAFETY: UNVERIFIED -- `self.display` and `self.window` are live X11
-        // handles, but `scratch: [u8; 256]` only guarantees 1-byte alignment
-        // where `XCheckMaskEvent` expects an `XEvent`-aligned buffer.
+        // SAFETY: `self.display` and `self.window` are live X11 handles, and
+        // `scratch` is an `Aligned<256>` buffer (8-byte aligned, 256 bytes,
+        // covering `XEvent`'s size and alignment) for `XCheckMaskEvent`.
         unsafe {
             (self.xlib.warp_pointer)(
                 self.display,
@@ -1352,12 +1365,12 @@ impl HostWindow {
             // landed on the pixel the cursor already occupied, which echoes
             // nothing, needs no special case.
             (self.xlib.sync)(self.display, 0);
-            let mut scratch = [0u8; 256];
+            let mut scratch = Aligned([0u8; 256]);
             let mut purged = 0u32;
             while (self.xlib.check_mask_event)(
                 self.display,
                 POINTER_MOTION_MASK,
-                scratch.as_mut_ptr() as *mut c_void,
+                scratch.0.as_mut_ptr() as *mut c_void,
             ) != 0
             {
                 purged += 1;
@@ -1910,7 +1923,7 @@ impl HostWindow {
     /// server did not mark as one. Only ever true when detectable auto-repeat
     /// was refused, and only after `pending` has said there is a following
     /// event to look at, so `XPeekEvent` cannot block the pump.
-    fn release_is_autorepeat(&self, buf: &[u8; 256]) -> bool {
+    fn release_is_autorepeat(&self, buf: &Aligned<256>) -> bool {
         if self.detectable_autorepeat {
             return false;
         }
@@ -1918,19 +1931,19 @@ impl HostWindow {
         if unsafe { (self.xlib.pending)(self.display) } <= 0 {
             return false;
         }
-        let mut peek = [0u8; 256];
+        let mut peek = Aligned([0u8; 256]);
         // SAFETY: an event is queued, so this returns at once; `peek` is
         // larger than every concrete event struct in the `XEvent` union.
-        unsafe { (self.xlib.peek_event)(self.display, peek.as_mut_ptr() as *mut c_void) };
+        unsafe { (self.xlib.peek_event)(self.display, peek.0.as_mut_ptr() as *mut c_void) };
         // SAFETY: both buffers hold a whole event, and every X event begins
         // with its `int type`. `next` is read as a key event whatever it is,
         // which stays inside `peek`; its fields mean something only when
         // `kind` is KeyPress, and `is_autorepeat_pair` looks at nothing else.
-        let kind = unsafe { *(peek.as_ptr() as *const c_int) };
+        let kind = unsafe { *(peek.0.as_ptr() as *const c_int) };
         // SAFETY: as above; `buf` is the KeyRelease being handled.
-        let release = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
+        let release = unsafe { &*(buf.0.as_ptr() as *const XInputEvent) };
         // SAFETY: as above.
-        let next = unsafe { &*(peek.as_ptr() as *const XInputEvent) };
+        let next = unsafe { &*(peek.0.as_ptr() as *const XInputEvent) };
         is_autorepeat_pair((release.time, release.detail), Some((kind, next.time, next.detail)))
     }
 
@@ -1975,7 +1988,7 @@ impl HostWindow {
         raw_enter
     }
 
-    fn dispatch_key(&self, handle: i64, buf: &mut [u8; 256], down: bool) {
+    fn dispatch_key(&self, handle: i64, buf: &mut Aligned<256>, down: bool) {
         let mut keysym: c_ulong = 0;
         let mut text = [0u8; 8];
         // SAFETY: `buf` holds the XKeyEvent `XNextEvent` just filled, laid out
@@ -1985,16 +1998,17 @@ impl HostWindow {
         // pointer" — Xlib treats it as optional.
         let n = unsafe {
             (self.xlib.lookup_string)(
-                buf.as_mut_ptr() as *mut c_void,
+                buf.0.as_mut_ptr() as *mut c_void,
                 text.as_mut_ptr() as *mut c_char,
                 text.len() as c_int,
                 &mut keysym,
                 std::ptr::null_mut(),
             )
         };
-        // SAFETY: UNVERIFIED -- `buf` holds a 256-byte `XKeyEvent`, but
-        // `&mut [u8; 256]` only guarantees 1-byte alignment where `XInputEvent` needs 8-byte alignment.
-        let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
+        // SAFETY: `buf` is an 8-byte aligned `Aligned<256>` holding the
+        // 256-byte `XKeyEvent` filled by `XNextEvent`, matching `XInputEvent`'s
+        // size and 8-byte alignment.
+        let ev = unsafe { &*(buf.0.as_ptr() as *const XInputEvent) };
         let fallback = keysym_text_fallback(n, ev.state, keysym);
         let mut fallback_buf = [0u8; 4];
         let typed_text: &str = match fallback {
@@ -2178,26 +2192,26 @@ impl HostWindow {
             if unsafe { (self.xlib.pending)(self.display) } <= 0 {
                 break;
             }
-            let mut buf = [0u8; 256];
+            let mut buf = Aligned([0u8; 256]);
             // SAFETY: 256 bytes covers every concrete event struct in the
             // `XEvent` union on every platform Xlib ships for; `buf` is live
-            // for the call.
-            unsafe { (self.xlib.next_event)(self.display, buf.as_mut_ptr() as *mut c_void) };
-            // SAFETY: UNVERIFIED -- `buf` holds an `XEvent` whose leading field is
-            // `c_int`, but `[u8; 256]` only guarantees 1-byte alignment.
-            let event_type = unsafe { *(buf.as_ptr() as *const c_int) };
+            // and 8-byte aligned for the call.
+            unsafe { (self.xlib.next_event)(self.display, buf.0.as_mut_ptr() as *mut c_void) };
+            // SAFETY: `buf` is an 8-byte aligned `Aligned<256>` holding the
+            // `XEvent` filled by `XNextEvent`, whose leading field is `c_int`.
+            let event_type = unsafe { *(buf.0.as_ptr() as *const c_int) };
 
             match event_type {
                 BUTTON_PRESS | BUTTON_RELEASE => {
-                    // SAFETY: UNVERIFIED -- `buf` holds a button event (`XInputEvent`
-                    // prefix), but `[u8; 256]` only guarantees 1-byte alignment.
-                    let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
+                    // SAFETY: `buf` is an 8-byte aligned `Aligned<256>` holding
+                    // a button event (`XInputEvent` prefix), covering its size and alignment.
+                    let ev = unsafe { &*(buf.0.as_ptr() as *const XInputEvent) };
                     self.dispatch_button(handle, ev, event_type == BUTTON_PRESS);
                 }
                 MOTION_NOTIFY => {
-                    // SAFETY: UNVERIFIED -- `buf` holds a motion event (`XInputEvent`
-                    // prefix), but `[u8; 256]` only guarantees 1-byte alignment.
-                    let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
+                    // SAFETY: `buf` is an 8-byte aligned `Aligned<256>` holding
+                    // a motion event (`XInputEvent` prefix), covering its size and alignment.
+                    let ev = unsafe { &*(buf.0.as_ptr() as *const XInputEvent) };
                     self.dispatch_motion(handle, ev);
                 }
                 KEY_PRESS | KEY_RELEASE => {
@@ -2256,7 +2270,7 @@ impl HostWindow {
                     // `XInputEvent` above (see `XExposeEvent`'s own doc
                     // comment), but the one this specific event type is
                     // documented to have.
-                    let ev = unsafe { &*(buf.as_ptr() as *const XExposeEvent) };
+                    let ev = unsafe { &*(buf.0.as_ptr() as *const XExposeEvent) };
                     if is_final_expose(ev.count) {
                         deliver_surface_redraw(handle);
                     }
@@ -2264,7 +2278,7 @@ impl HostWindow {
                 CONFIGURE_NOTIFY => {
                     // SAFETY: the event type says `XNextEvent` filled `buf` as
                     // the `XConfigureEvent` member of Xlib's union.
-                    let ev = unsafe { &*(buf.as_ptr() as *const XConfigureEvent) };
+                    let ev = unsafe { &*(buf.0.as_ptr() as *const XConfigureEvent) };
                     self.dispatch_configure(handle, ev.width, ev.height);
                 }
                 CLIENT_MESSAGE => {
@@ -2275,11 +2289,11 @@ impl HostWindow {
                     // SAFETY: `buf` is 256 bytes filled by `XNextEvent` for a `ClientMessage`;
                     // on LP64, `message_type` is at byte 40 and `read_unaligned` needs no alignment.
                     let message_type =
-                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(40) as *const c_ulong) };
+                        unsafe { std::ptr::read_unaligned(buf.0.as_ptr().add(40) as *const c_ulong) };
                     // SAFETY: `buf` is 256 bytes filled by `XNextEvent` for a `ClientMessage`;
                     // on LP64, `data.l[0]` is at byte 56 and `read_unaligned` needs no alignment.
                     let protocol =
-                        unsafe { std::ptr::read_unaligned(buf.as_ptr().add(56) as *const c_ulong) };
+                        unsafe { std::ptr::read_unaligned(buf.0.as_ptr().add(56) as *const c_ulong) };
                     if message_type == self.wm_protocols && protocol == self.wm_delete_window {
                         // Recorded, not acted on: the pump reads it and
                         // `CORDIAL_NO_CLOSE_EXIT` decides whether it ends the

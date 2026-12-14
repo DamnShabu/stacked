@@ -143,6 +143,9 @@ extern "C" fn swap_buffers_timed(a: *mut c_void, b: *mut c_void) -> *mut c_void 
     extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
     }
+    // SAFETY: RTLD_DEFAULT with literal `"eglSwapBuffers"`; `symtab::build` loads
+    // `libEGL.so.1` with `RTLD_GLOBAL`, so `dlsym` resolves the host's
+    // `eglSwapBuffers(EGLDisplay, EGLSurface)` whose C ABI matches `(a, b)`.
     let f: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = unsafe {
         std::mem::transmute(dlsym(std::ptr::null_mut(), c"eglSwapBuffers".as_ptr()))
     };

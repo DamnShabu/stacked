@@ -1436,6 +1436,7 @@ pub(crate) mod tests {
 
         let resolved = resolve(collect());
 
+        // SAFETY: `scratch` still holds the lock these tests share for process env.
         unsafe {
             std::env::remove_var("CORDIAL_SYSTEM_PLUGIN_DIR");
             std::env::remove_var("CORDIAL_PLUGIN_DIR");

@@ -201,7 +201,7 @@ pub fn undefined_symbols(path: &Path) -> io::Result<Imports> {
     let syms = read_at(&mut f, sym_off, sym_size as usize, ".dynsym")?;
 
     let mut out = Imports::new();
-    for chunk in syms.chunks_exact(SYM_LEN) {
+    for chunk in syms.as_chunks::<SYM_LEN>().0 {
         if u16le(chunk, 0x06) != SHN_UNDEF {
             continue;
         }
