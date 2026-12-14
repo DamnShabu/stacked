@@ -318,16 +318,6 @@ const IDLE_SPIN_THRESHOLD: u64 = 64;
 /// same. `cordial_loopers` is where those poll rates come from.
 const BACKOFF_AFTER_PRESENTS: u64 = 120;
 
-#[repr(C)]
-struct Timespec {
-    tv_sec: i64,
-    tv_nsec: i64,
-}
-
-extern "C" {
-    fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
-}
-
 fn zero_timeout_coalesce_ns() -> u64 {
     static NS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *NS.get_or_init(|| {
@@ -335,7 +325,7 @@ fn zero_timeout_coalesce_ns() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(ZERO_TIMEOUT_COALESCE_US_DEFAULT)
-            * 1_000
+            .saturating_mul(1_000)
     })
 }
 
@@ -461,7 +451,7 @@ const RECOVERY_MAX_PRESENTS: u64 = 60;
 /// startup freeze (docs/NEXT.md §0) has been argued about for days from
 /// backtraces that could not distinguish those two states.
 ///
-/// All atomics, and no borrow of the looper's `RefCell`, because the reader is
+/// All atomics, and no lock of the looper's registrations, because the reader is
 /// the development control socket's thread and the writer is the looper's own.
 pub struct LooperStats {
     /// The thread this looper was created on. Loopers are per-thread in
@@ -511,7 +501,10 @@ pub struct Looper {
     epoll: c_int,
     /// Written to by `ALooper_wake`, so a blocked `pollOnce` returns promptly.
     wake: c_int,
-    registrations: RefCell<Vec<Registration>>,
+    /// A Mutex, not a RefCell: ALooper_addFd/removeFd are thread-safe in
+    /// Android's API and are called with another thread's looper while that
+    /// thread polls. Never held across a callback.
+    registrations: Mutex<Vec<Registration>>,
     refs: AtomicUsize,
     /// How many zero-timeout polls in a row have come back with nothing.
     ///
@@ -533,8 +526,18 @@ thread_local! {
 impl Looper {
     fn new() -> Option<&'static Looper> {
         // SAFETY: plain syscall wrappers with no pointer arguments.
-        let (epoll, wake) = unsafe { (epoll_create1(0), eventfd(0, 0)) };
-        if epoll < 0 || wake < 0 {
+        // CLOEXEC: every thread's pair would otherwise leak into the ffmpeg
+        // and nice children the recorder spawns.
+        let (epoll, wake) = unsafe { (epoll_create1(libc::EPOLL_CLOEXEC), eventfd(0, libc::EFD_CLOEXEC)) };
+        let mut ev = EpollEvent { events: EPOLLIN, data: wake as u64 };
+        // SAFETY: each fd is closed at most once, and only if it was opened;
+        // `ev` is live for the call.
+        if epoll < 0 || wake < 0 || unsafe { epoll_ctl(epoll, EPOLL_CTL_ADD, wake, &mut ev) } < 0 {
+            // A looper whose wake fd is not watched could never be woken.
+            for fd in [epoll, wake].into_iter().filter(|fd| *fd >= 0) {
+                // SAFETY: this function opened `fd` and nothing else holds it.
+                unsafe { libc::close(fd) };
+            }
             return None;
         }
         // The owning thread, so a `loopers` reading joins onto a backtrace.
@@ -560,18 +563,15 @@ impl Looper {
             stats,
             epoll,
             wake,
-            registrations: RefCell::new(Vec::new()),
+            registrations: Mutex::new(Vec::new()),
             refs: AtomicUsize::new(1),
             empty_zero_streak: AtomicU64::new(0),
         }));
-
-        let mut ev = EpollEvent {
-            events: EPOLLIN,
-            data: looper.wake as u64,
-        };
-        // SAFETY: `epoll` and `wake` are open descriptors; `ev` is live.
-        unsafe { epoll_ctl(looper.epoll, EPOLL_CTL_ADD, looper.wake, &mut ev) };
         Some(looper)
+    }
+
+    fn regs(&self) -> std::sync::MutexGuard<'_, Vec<Registration>> {
+        self.registrations.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn for_thread() -> Option<&'static Looper> {
@@ -1687,7 +1687,7 @@ fn watch_input_fd(fd: c_int) -> bool {
     // costs more than it saves, and this one already cost a session's worth of
     // suspicion. Claiming the registration makes the count mean what it says.
     {
-        let mut regs = l.registrations.borrow_mut();
+        let mut regs = l.regs();
         regs.push(Registration {
             fd,
             ident: IDENT_DISPLAY_CONNECTION,
@@ -1784,13 +1784,24 @@ extern "C" fn looper_add_fd(
         events: epoll_events,
         data: fd as u64,
     };
+    // An fd already registered is replaced, as Android's addFd does: ADD
+    // fails with EEXIST, so modify it instead.
     // SAFETY: `l.epoll` is open, `fd` is the caller's, `ev` is live.
-    if unsafe { epoll_ctl(l.epoll, EPOLL_CTL_ADD, fd, &mut ev) } < 0 {
+    let added = unsafe { epoll_ctl(l.epoll, EPOLL_CTL_ADD, fd, &mut ev) } >= 0;
+    if !added
+        && (std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST)
+            // SAFETY: as for the ADD above.
+            || unsafe { epoll_ctl(l.epoll, libc::EPOLL_CTL_MOD, fd, &mut ev) } < 0)
+    {
         return -1;
     }
 
     {
-        let mut regs = l.registrations.borrow_mut();
+        let mut regs = l.regs();
+        // One registration per fd: a number closed without removeFd and
+        // reused would otherwise keep the stale first entry -- its callback
+        // and data -- answering for the new descriptor.
+        regs.retain(|r| r.fd != fd);
         regs.push(Registration {
             fd,
             // With a callback Android reports POLL_CALLBACK rather than the ident.
@@ -1816,7 +1827,7 @@ extern "C" fn looper_remove_fd(looper: *mut c_void, fd: c_int) -> c_int {
     };
     // SAFETY: EPOLL_CTL_DEL ignores the event argument.
     unsafe { epoll_ctl(l.epoll, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
-    let mut regs = l.registrations.borrow_mut();
+    let mut regs = l.regs();
     let before = regs.len();
     regs.retain(|r| r.fd != fd);
     l.stats.registered.store(regs.len(), Ordering::Relaxed);
@@ -1933,10 +1944,9 @@ extern "C" fn looper_poll_once(
         && l.empty_zero_streak.load(Ordering::Relaxed) >= IDLE_SPIN_THRESHOLD
     {
         POLLS_COALESCED.fetch_add(1, Ordering::Relaxed);
-        let ts = Timespec { tv_sec: 0, tv_nsec: backoff_ns as i64 };
-        // SAFETY: a plain relative sleep on this thread; the struct is
-        // fully initialised and the call cannot fail in a way that matters.
-        unsafe { nanosleep(&ts, std::ptr::null_mut()) };
+        // Not nanosleep with tv_sec 0: a setting of a second or more made
+        // tv_nsec out of range, EINVAL, and no sleep at all.
+        std::thread::sleep(std::time::Duration::from_nanos(backoff_ns));
     }
 
     let mut events = [EpollEvent { events: 0, data: 0 }; 16];
@@ -1955,6 +1965,12 @@ extern "C" fn looper_poll_once(
         census::bump(&s.ns_samples);
     }
     if n < 0 {
+        // A signal (SIGUSR1/2 on hide, SIGCHLD from the recorder's ffmpeg)
+        // interrupts epoll_wait whatever SA_RESTART says. AOSP's pollInner
+        // treats EINTR as a wake, not an error the engine must handle.
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            return POLL_WAKE;
+        }
         return POLL_ERROR;
     }
     // Remember an empty zero-timeout poll so the next few can be answered
@@ -2002,7 +2018,7 @@ extern "C" fn looper_poll_once(
         }
 
         let (ident, callback, data) = {
-            let regs = l.registrations.borrow();
+            let regs = l.regs();
             match regs.iter().find(|r| r.fd == fd) {
                 Some(r) => (r.ident, r.callback, r.data),
                 None => {
