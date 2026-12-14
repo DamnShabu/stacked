@@ -59,9 +59,7 @@ unsafe fn s(p: *const c_char) -> String {
 extern "C" {
     fn open64(path: *const c_char, flags: c_int, ...) -> c_int;
     fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
-    fn access(path: *const c_char, mode: c_int) -> c_int;
     fn getenv(name: *const c_char) -> *mut c_char;
-    fn sysconf(name: c_int) -> c_long;
     fn getauxval(kind: c_ulong) -> c_ulong;
     fn prctl(option: c_int, ...) -> c_int;
     fn syscall(num: c_long, ...) -> c_long;
@@ -91,15 +89,6 @@ extern "C" fn t_openat(dirfd: c_int, path: *const c_char, flags: c_int, mode: u3
     fd
 }
 
-extern "C" fn t_access(path: *const c_char, mode: c_int) -> c_int {
-    // SAFETY: forwarding the caller's own arguments.
-    let rc = unsafe { access(path, mode) };
-    // SAFETY: `path` is null or a NUL-terminated C string per `access`'s contract.
-    let path_str = unsafe { s(path) };
-    log(format_args!("access({path_str:?}, {mode}) = {rc}"));
-    rc
-}
-
 extern "C" fn t_getenv(name: *const c_char) -> *mut c_char {
     // SAFETY: forwarding the caller's own arguments.
     let v = unsafe { getenv(name) };
@@ -108,13 +97,6 @@ extern "C" fn t_getenv(name: *const c_char) -> *mut c_char {
     // SAFETY: `getenv` returns null or a NUL-terminated C string.
     let val_str = unsafe { s(v) };
     log(format_args!("getenv({name_str:?}) = {val_str:?}"));
-    v
-}
-
-extern "C" fn t_sysconf(name: c_int) -> c_long {
-    // SAFETY: forwarding the caller's own arguments.
-    let v = unsafe { sysconf(name) };
-    log(format_args!("sysconf({name}) = {v}"));
     v
 }
 
@@ -157,23 +139,6 @@ extern "C" fn t_stack_chk_fail() -> ! {
     unsafe { abort() }
 }
 
-extern "C" fn t_android_log_assert(
-    cond: *const c_char,
-    tag: *const c_char,
-    fmt: *const c_char,
-) -> ! {
-    // SAFETY: liblog's contract is NUL-terminated strings or null.
-    unsafe {
-        eprintln!("\n*** Roblox log-assert ***");
-        eprintln!("    tag:       {}", s(tag));
-        eprintln!("    condition: {}", s(cond));
-        eprintln!("    message:   {}", s(fmt));
-    }
-    crate::stubs::report();
-    // SAFETY: as above.
-    unsafe { abort() }
-}
-
 /// Wrappers installed unconditionally, because a silent abort costs more time
 /// than the wrapper costs anything.
 pub fn always_on() -> Vec<(&'static str, *mut c_void)> {
@@ -185,7 +150,9 @@ pub fn always_on() -> Vec<(&'static str, *mut c_void)> {
     vec![
         f!("abort", t_abort),
         f!("__stack_chk_fail", t_stack_chk_fail),
-        f!("__android_log_assert", t_android_log_assert),
+        // Not __android_log_assert: native/liblog.cpp installs the real,
+        // variadic one, which formats the message. This fixed-arity wrapper,
+        // collected after it, replaced it and printed the bare format string.
     ]
 }
 
@@ -199,9 +166,10 @@ pub fn verbose() -> Vec<(&'static str, *mut c_void)> {
     vec![
         f!("open64", t_open64),
         f!("openat", t_openat),
-        f!("access", t_access),
+        // Not access or sysconf: these replaced system_paths.cpp's `/system`
+        // redirection and bionic_sysconf's _SC_* translation, so tracing
+        // changed what it traced (CORDIAL_TRACE_PATHS traces access).
         f!("getenv", t_getenv),
-        f!("sysconf", t_sysconf),
         f!("getauxval", t_getauxval),
         f!("prctl", t_prctl),
         f!("syscall", t_syscall),

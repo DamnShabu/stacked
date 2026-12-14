@@ -551,6 +551,23 @@ const RTLD_GLOBAL: c_int = 0x100;
 mod tests {
     use super::*;
 
+    /// `build` collects every override into one map, so a name listed twice
+    /// keeps whichever came last -- silently. That is how a trace wrapper
+    /// once replaced liblog's real `__android_log_assert`, and `--trace`
+    /// replaced `sysconf` and `access`. Each name must have one owner,
+    /// including the trace-only wrappers.
+    #[test]
+    fn no_override_is_listed_twice() {
+        let mut seen = std::collections::BTreeSet::new();
+        let all = crate::bionic::function_overrides()
+            .into_iter()
+            .chain(crate::bionic::data_overrides())
+            .chain(crate::android::overrides())
+            .chain(crate::bionic::trace::verbose());
+        let twice: Vec<&str> = all.filter_map(|(name, _)| (!seen.insert(name)).then_some(name)).collect();
+        assert!(twice.is_empty(), "listed more than once: {twice:?}");
+    }
+
     #[test]
     fn classifies_khronos_by_shape_not_prefix() {
         assert!(matches!(classify("glDrawArrays"), Class::Khronos("libGLESv2.so")));
