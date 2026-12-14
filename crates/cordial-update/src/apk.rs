@@ -160,15 +160,27 @@ pub struct Summary {
     pub declared_bytes: u64,
 }
 
-fn open_archive(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, Refusal> {
+fn open_archive(path: &Path) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>, Refusal> {
     let file = std::fs::File::open(path)
         .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
-    zip::ZipArchive::new(file)
-        .map_err(|e| Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() })
+    // APKs never have a prepended stub; the default ArchiveOffset::Detect scans
+    // the entire file 1 KiB at a time when locating the central directory.
+    let config = zip::read::Config {
+        archive_offset: zip::read::ArchiveOffset::Known(0),
+    };
+    let archive = zip::ZipArchive::with_config(config, std::io::BufReader::new(file))
+        .map_err(|e| Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() })?;
+    if archive.offset() != 0 {
+        return Err(Refusal::NotAZip {
+            path: path.display().to_string(),
+            why: format!("unexpected archive offset {}", archive.offset()),
+        });
+    }
+    Ok(archive)
 }
 
 fn inspect_archive(
-    archive: &mut zip::ZipArchive<std::fs::File>,
+    archive: &mut zip::ZipArchive<std::io::BufReader<std::fs::File>>,
     path: &Path,
     limits: Limits,
     wanted: Option<&str>,
@@ -697,6 +709,19 @@ mod tests {
     fn a_file_that_is_not_a_zip_is_refused_by_name() {
         let apk = written("notazip", b"this is not a zip");
         assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::NotAZip { .. })));
+    }
+
+    #[test]
+    fn an_archive_with_prepended_data_is_refused() {
+        let mut bytes = b"stub".to_vec();
+        bytes.extend_from_slice(&good_apk());
+        let apk = written("prepended", &bytes);
+        assert!(matches!(inspect(&apk, Limits::default()), Err(Refusal::NotAZip { .. })));
+
+        let mut empty_bytes = b"stub".to_vec();
+        empty_bytes.extend_from_slice(&build(|_| {}));
+        let empty_apk = written("prepended-empty", &empty_bytes);
+        assert!(matches!(inspect(&empty_apk, Limits::default()), Err(Refusal::NotAZip { .. })));
     }
 
     #[test]
