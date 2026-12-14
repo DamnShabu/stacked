@@ -270,24 +270,24 @@ void the_factory_always_returns_a_stream() {
     std::printf("ok: the_factory_always_returns_a_stream\n");
 }
 
-/// `CORDIAL_AUDIO_HOST` names a backend, falls back rather than failing, and is
-/// read exactly once.
+/// `CORDIAL_AUDIO_HOST` unset means detect ("auto"), and the answer is read
+/// exactly once.
 ///
 /// The once matters and is not tidiness: `host_backend_name` caches in a
 /// function-local static, so a second reader with a different value would get
 /// the first one's answer and no warning. Asserting that the cached answer
 /// survives a later `setenv` is what makes that contract visible instead of
 /// being a thing somebody discovers by changing the variable at runtime.
-void an_unknown_host_backend_falls_back_to_pipewire() {
-    // Whatever the environment says, the only backend this build has is
-    // PipeWire, so every answer is the same one. ADR-023 schedules PulseAudio
-    // and ALSA behind this name.
+void an_unset_host_backend_means_detect_and_is_read_once() {
+    // `main` unsets the variable, so this is the unset arm. It used to assert
+    // "pipewire", from before unset meant detect (pipewire_backend.cpp,
+    // 2026-08-27); NDEBUG compiled the stale assert out, so nobody saw it fail.
     const char* first = cordial::audio::host_backend_name();
-    assert(std::strcmp(first, "pipewire") == 0);
+    assert(std::strcmp(first, "auto") == 0);
     ::setenv("CORDIAL_AUDIO_HOST", "something-that-does-not-exist", 1);
     assert(std::strcmp(cordial::audio::host_backend_name(), first) == 0);
     ::unsetenv("CORDIAL_AUDIO_HOST");
-    std::printf("ok: an_unknown_host_backend_falls_back_to_pipewire\n");
+    std::printf("ok: an_unset_host_backend_means_detect_and_is_read_once\n");
 }
 
 /// A PipeWire that is still starting when sound is first wanted must not cost
@@ -439,6 +439,7 @@ int main() {
     // in the shell would otherwise fail a check that is about the code.
     ::unsetenv("CORDIAL_AUDIO_SINK");
     ::unsetenv("CORDIAL_AUDIO_SOURCE");
+    ::unsetenv("CORDIAL_AUDIO_HOST");
     a_full_queue_fills_the_buffer_exactly();
     an_empty_queue_produces_silence_not_stale_bytes();
     a_short_queue_fills_what_it_has_and_pads_the_rest_with_silence();
@@ -454,7 +455,7 @@ int main() {
     a_null_fell_back_pointer_is_allowed();
     the_shells_device_list_survives_being_asked_for_nothing();
     the_factory_always_returns_a_stream();
-    an_unknown_host_backend_falls_back_to_pipewire();
+    an_unset_host_backend_means_detect_and_is_read_once();
     a_connection_that_failed_is_retried_once_the_wait_has_passed();
     only_the_first_attempt_is_marked_first();
     a_slot_that_never_retries_keeps_its_first_failure();
