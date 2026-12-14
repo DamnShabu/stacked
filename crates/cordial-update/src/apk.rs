@@ -160,17 +160,15 @@ pub struct Summary {
     pub declared_bytes: u64,
 }
 
-fn open_archive(
-    path: &Path,
-) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>, Refusal> {
+fn open_archive(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, Refusal> {
     let file = std::fs::File::open(path)
         .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
-    zip::ZipArchive::new(std::io::BufReader::new(file))
+    zip::ZipArchive::new(file)
         .map_err(|e| Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() })
 }
 
 fn inspect_archive(
-    archive: &mut zip::ZipArchive<std::io::BufReader<std::fs::File>>,
+    archive: &mut zip::ZipArchive<std::fs::File>,
     path: &Path,
     limits: Limits,
     wanted: Option<&str>,
@@ -182,7 +180,7 @@ fn inspect_archive(
     let mut declared = 0u64;
     let mut found_wanted = false;
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| Refusal::NotAZip {
+        let entry = archive.by_index_data(i).map_err(|e| Refusal::NotAZip {
             path: path.display().to_string(),
             why: format!("entry {i}: {e}"),
         })?;
@@ -191,7 +189,10 @@ fn inspect_archive(
             why: format!("entry {i}: {e}"),
         })?;
         check_path(&name)?;
-        check_mode(&name, declared_mode(&entry))?;
+        check_mode(
+            &name,
+            declared_mode_raw(entry.unix_mode(), entry.system(), entry.external_attributes()),
+        )?;
         if wanted.is_some_and(|w| name == w) {
             found_wanted = true;
         }
@@ -276,7 +277,10 @@ pub fn extract_with(
         })?
         .into_owned();
     check_path(&name)?;
-    check_mode(&name, declared_mode(&entry))?;
+    check_mode(
+        &name,
+        declared_mode_raw(entry.unix_mode(), entry.system(), entry.external_attributes()),
+    )?;
 
     let leaf = Path::new(wanted)
         .file_name()
@@ -390,10 +394,14 @@ const S_IFIFO: u32 = 0o010_000;
 /// setgid and sticky bits from `unix_mode`, so they are read back from the
 /// raw attributes of an entry made on Unix: an archive asking for them is
 /// still refused, not stripped.
-fn declared_mode<R: std::io::Read + ?Sized>(entry: &zip::read::ZipFile<'_, R>) -> Option<u32> {
-    let mode = entry.unix_mode()?;
-    let special = match entry.system() {
-        zip::System::Unix => (entry.external_attributes() >> 16) & 0o7000,
+fn declared_mode_raw(
+    unix_mode: Option<u32>,
+    system: zip::System,
+    external_attributes: u32,
+) -> Option<u32> {
+    let mode = unix_mode?;
+    let special = match system {
+        zip::System::Unix => (external_attributes >> 16) & 0o7000,
         _ => 0,
     };
     Some(mode | special)
