@@ -409,7 +409,7 @@ fn urls_in(record: &[u8]) -> Vec<String> {
         while j < record.len() && url_byte(record[j]) {
             j += 1;
         }
-        if let Ok(url) = std::str::from_utf8(&record[begin..j]) {
+        if let Some(url) = record.get(begin..j).and_then(|s| std::str::from_utf8(s).ok()) {
             if url.starts_with("https://") {
                 out.push(url.to_string());
             }
@@ -906,6 +906,15 @@ mod tests {
         r.extend_from_slice(&[0x00, 0x00]);
         r.extend_from_slice(b"http://evil.example/x.apk");
         assert!(urls_in(&r).is_empty());
+    }
+
+    #[test]
+    fn urls_in_handles_truncated_record_after_apkj_without_panicking() {
+        assert!(urls_in(b"xxAPKJ").is_empty());
+        assert!(urls_in(b"xxAPKJ\x01").is_empty());
+        let mut r = b"XAPKJ\x00\x00".to_vec();
+        r.extend_from_slice(b"https://d.example.com/app.apk");
+        assert_eq!(urls_in(&r), vec!["https://d.example.com/app.apk"]);
     }
 
     /// The reader against a real response, if one has been captured. This is

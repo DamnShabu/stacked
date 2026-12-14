@@ -256,8 +256,9 @@ fn locate(file: &mut File, len: u64) -> Result<Layout, Refusal> {
     let size_at_end = u64::from_le_bytes(foot[0..8].try_into().expect("8 bytes"));
     // The block is `size` plus the leading 8-byte size field, and both size
     // fields must agree — the leading one is read during parsing.
-    let block_start = cd_offset
-        .checked_sub(size_at_end + 8)
+    let block_start = size_at_end
+        .checked_add(8)
+        .and_then(|total| cd_offset.checked_sub(total))
         .ok_or(Refusal::MalformedSigningBlock("the block claims to be larger than the file"))?;
     Ok(Layout { signing_block: (block_start, cd_offset), central_directory: cd_offset, eocd })
 }
@@ -317,6 +318,32 @@ fn content_digest(file: &mut File, layout: &Layout, len: u64) -> Result<[u8; 32]
     Ok(top.finalize().into())
 }
 
+/// Read one DER tag-length-value element, returning `(tag, content, rest)`.
+///
+/// Refuses indefinite-form and >4-byte lengths so malformed certificates cannot
+/// trigger unbounded reads or integer shifts.
+fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *b.first()?;
+    let first = *b.get(1)? as usize;
+    let (len, rest) = if first < 0x80 {
+        (first, &b[2..])
+    } else {
+        let n = first & 0x7f;
+        if n == 0 || n > 4 || b.len() < 2 + n {
+            return None;
+        }
+        let mut v = 0usize;
+        for &byte in &b[2..2 + n] {
+            v = (v << 8) | byte as usize;
+        }
+        (v, &b[2 + n..])
+    };
+    if rest.len() < len {
+        return None;
+    }
+    Some((tag, &rest[..len], &rest[len..]))
+}
+
 /// Pull the public key bytes and algorithm out of a DER SubjectPublicKeyInfo.
 ///
 /// A whole X.509 parser is not needed and is not wanted: the signing block hands
@@ -324,27 +351,6 @@ fn content_digest(file: &mut File, layout: &Layout, len: u64) -> Result<[u8; 32]
 /// belongs to and the key material. Less parsing of attacker-supplied DER is
 /// strictly better here.
 fn spki(der: &[u8]) -> Option<(Vec<u8>, bool)> {
-    fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-        let tag = *b.first()?;
-        let first = *b.get(1)? as usize;
-        let (len, rest) = if first < 0x80 {
-            (first, &b[2..])
-        } else {
-            let n = first & 0x7f;
-            if n == 0 || n > 4 || b.len() < 2 + n {
-                return None;
-            }
-            let mut v = 0usize;
-            for &byte in &b[2..2 + n] {
-                v = (v << 8) | byte as usize;
-            }
-            (v, &b[2 + n..])
-        };
-        if rest.len() < len {
-            return None;
-        }
-        Some((tag, &rest[..len], &rest[len..]))
-    }
     let (_, seq, _) = tlv(der)?;
     let (_, alg, after_alg) = tlv(seq)?;
     let (_, oid, _) = tlv(alg)?;
@@ -354,6 +360,38 @@ fn spki(der: &[u8]) -> Option<(Vec<u8>, bool)> {
     // A BIT STRING's first content byte is the count of unused trailing bits.
     let key = bits.get(1..)?.to_vec();
     Some((key, is_rsa))
+}
+
+/// Return the raw SubjectPublicKeyInfo TLV bytes from a DER X.509 certificate.
+///
+/// Walks only the outer SEQUENCE, `tbsCertificate` and its leading fields up to
+/// `subjectPublicKeyInfo`, so the signing block's key can be matched byte-for-byte
+/// against the pinned certificate without adding an X.509 parser.
+fn cert_spki(der: &[u8]) -> Option<&[u8]> {
+    let (tag, cert, _) = tlv(der)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, tbs, _) = tlv(cert)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, _, mut cur) = tlv(tbs)?;
+    if tag == 0xa0 {
+        // Optional [0] EXPLICIT version is present, so serialNumber follows it.
+        let (_, _, after_serial) = tlv(cur)?;
+        cur = after_serial;
+    }
+    // signature, issuer, validity, subject.
+    for _ in 0..4 {
+        let (_, _, next) = tlv(cur)?;
+        cur = next;
+    }
+    let (tag, _, after_spki) = tlv(cur)?;
+    if tag != 0x30 {
+        return None;
+    }
+    Some(&cur[..cur.len() - after_spki.len()])
 }
 
 fn verify_signature(alg: u32, key_der: &[u8], signed: &[u8], sig: &[u8]) -> Result<(), Refusal> {
@@ -450,7 +488,7 @@ pub fn verify(path: &Path) -> Result<Signer, Refusal> {
 
     let mut r = Reader::new(&block);
     let declared = r.u64().ok_or(Refusal::MalformedSigningBlock("no leading size"))?;
-    if declared + 8 != size as u64 {
+    if declared.checked_add(8) != Some(size as u64) {
         return Err(Refusal::MalformedSigningBlock("the two size fields disagree"));
     }
 
@@ -599,6 +637,14 @@ pub fn verify(path: &Path) -> Result<Signer, Refusal> {
         .sized()
         .ok_or(Refusal::MalformedSigningBlock("no signing certificate"))?
         .buf;
+    // APK Signature Scheme v2/v3 requires the first certificate's SPKI to
+    // equal `public_key`: without this check an attacker can embed Roblox's
+    // pinned certificate while signing with their own key.
+    if cert_spki(certificate) != Some(public_key) {
+        return Err(Refusal::SignatureInvalid(
+            "the signing certificate's key is not the key that signed",
+        ));
+    }
     let fingerprint: [u8; 32] = Sha256::digest(certificate).into();
     Ok(Signer { certificate_sha256: hex(&fingerprint) })
 }
@@ -882,6 +928,221 @@ mod tests {
         // a browser arrives in either case, and refusing one of them would be a
         // refusal nobody could debug from the message.
         assert!(verify_signed_by(&apk, &pinned).is_ok());
+    }
+
+    fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if body.len() < 0x80 {
+            out.push(body.len() as u8);
+        } else {
+            let len_bytes = body.len().to_be_bytes();
+            let first = len_bytes.iter().position(|&b| b != 0).unwrap();
+            let sig = &len_bytes[first..];
+            out.push(0x80 | sig.len() as u8);
+            out.extend_from_slice(sig);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn test_spki_for_ec_point(point: &[u8]) -> Vec<u8> {
+        // 1.2.840.10045.2.1 (id-ecPublicKey) + 1.2.840.10045.3.1.7 (prime256v1)
+        let mut alg_body = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
+        alg_body.extend(der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]));
+        let mut bits = Vec::with_capacity(1 + point.len());
+        bits.push(0x00);
+        bits.extend_from_slice(point);
+        let mut spki_body = der_tlv(0x30, &alg_body);
+        spki_body.extend(der_tlv(0x03, &bits));
+        der_tlv(0x30, &spki_body)
+    }
+
+    fn test_cert_with_spki(spki_tlv: &[u8], with_explicit_version: bool) -> Vec<u8> {
+        let mut tbs_body = Vec::new();
+        if with_explicit_version {
+            tbs_body.extend(der_tlv(0xa0, &der_tlv(0x02, &[0x02]))); // v3
+        }
+        tbs_body.extend(der_tlv(0x02, &[0x01])); // serialNumber
+        tbs_body.extend(der_tlv(0x30, &[])); // signature
+        tbs_body.extend(der_tlv(0x30, &[])); // issuer
+        tbs_body.extend(der_tlv(0x30, &[])); // validity
+        tbs_body.extend(der_tlv(0x30, &[])); // subject
+        tbs_body.extend_from_slice(spki_tlv);
+        tbs_body.extend(der_tlv(0xa3, &der_tlv(0x30, &[]))); // trailing [3] extensions
+
+        let mut cert_body = der_tlv(0x30, &tbs_body);
+        cert_body.extend(der_tlv(0x30, &[])); // signatureAlgorithm
+        cert_body.extend(der_tlv(0x03, &[0x00])); // signatureValue
+        der_tlv(0x30, &cert_body)
+    }
+
+    #[test]
+    fn cert_spki_extracts_spki_with_and_without_explicit_version() {
+        let spki_bytes = test_spki_for_ec_point(&[0x04; 65]);
+        let v3_cert = test_cert_with_spki(&spki_bytes, true);
+        let v1_cert = test_cert_with_spki(&spki_bytes, false);
+
+        assert_eq!(cert_spki(&v3_cert), Some(spki_bytes.as_slice()));
+        assert_eq!(cert_spki(&v1_cert), Some(spki_bytes.as_slice()));
+        assert!(spki(cert_spki(&v3_cert).unwrap()).is_some());
+    }
+
+    #[test]
+    fn cert_spki_rejects_truncated_and_malformed_der() {
+        let spki_bytes = test_spki_for_ec_point(&[0x04; 65]);
+        let v3_cert = test_cert_with_spki(&spki_bytes, true);
+
+        for cut in 0..v3_cert.len() {
+            assert_eq!(cert_spki(&v3_cert[..cut]), None, "prefix of length {cut} must fail");
+        }
+        assert_eq!(cert_spki(b"not der at all"), None);
+        // Wrong outer tag (OCTET STRING instead of SEQUENCE).
+        assert_eq!(cert_spki(&der_tlv(0x04, &[])), None);
+        // Indefinite length (0x80) and >4-byte length (0x85).
+        assert_eq!(cert_spki(&[0x30, 0x80, 0x00, 0x00]), None);
+        assert_eq!(cert_spki(&[0x30, 0x85, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]), None);
+        // Wrong tag where subjectPublicKeyInfo sits.
+        let wrong_spki_tag = der_tlv(0x04, &[0x01, 0x02]);
+        assert_eq!(cert_spki(&test_cert_with_spki(&wrong_spki_tag, true)), None);
+    }
+
+    fn lp(bytes: &[u8]) -> Vec<u8> {
+        let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// **The key-substitution attack.** An attacker embeds someone else's
+    /// certificate (e.g. Roblox's pinned one) inside `signed_data`, signs
+    /// `signed_data` with their own key, and places their own key in the signer's
+    /// `public_key` slot. Without matching `certificates[0]`'s SPKI against
+    /// `public_key`, both signature verification and pinning succeed.
+    #[test]
+    fn verify_refuses_certificate_whose_spki_does_not_match_signing_key() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let attacker = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let attacker_spki = test_spki_for_ec_point(attacker.public_key().as_ref());
+
+        let other_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let victim = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, other_pkcs8.as_ref(), &rng).unwrap();
+        let victim_spki = test_spki_for_ec_point(victim.public_key().as_ref());
+
+        let build_signed_apk = |name: &str, cert_spki_bytes: &[u8]| {
+            // Minimal ZIP tail: 1-byte dummy CD, 22-byte EOCD pointing at it.
+            let cd = [0x00u8];
+            let mut eocd = [0u8; 22];
+            eocd[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+            // Digest substitutes block_start (0) for cd_offset, so compute over
+            // empty prefix + cd + eocd-with-cd_offset=0.
+            let digest = {
+                use sha2::{Digest, Sha256};
+                let c1 = chunk_digest(&cd);
+                let c2 = chunk_digest(&eocd);
+                let mut top = Sha256::new();
+                top.update([0x5au8]);
+                top.update(2u32.to_le_bytes());
+                top.update(c1);
+                top.update(c2);
+                top.finalize().to_vec()
+            };
+
+            let mut digest_entry = SIG_ECDSA_SHA256.to_le_bytes().to_vec();
+            digest_entry.extend(lp(&digest));
+            let digests = lp(&lp(&digest_entry));
+
+            let cert = test_cert_with_spki(cert_spki_bytes, true);
+            let certs = lp(&lp(&cert));
+            let attrs = lp(&[]);
+
+            let mut signed_data = Vec::new();
+            signed_data.extend(digests);
+            signed_data.extend(certs);
+            signed_data.extend(attrs);
+
+            let sig = attacker.sign(&rng, &signed_data).unwrap();
+            let mut sig_entry = SIG_ECDSA_SHA256.to_le_bytes().to_vec();
+            sig_entry.extend(lp(sig.as_ref()));
+            let signatures = lp(&lp(&sig_entry));
+
+            let mut signer = Vec::new();
+            signer.extend(lp(&signed_data));
+            signer.extend(signatures);
+            signer.extend(lp(&attacker_spki));
+            let signers = lp(&lp(&signer));
+
+            let pair_len = (4 + signers.len()) as u64;
+            let mut pairs = pair_len.to_le_bytes().to_vec();
+            pairs.extend_from_slice(&BLOCK_ID_V2.to_le_bytes());
+            pairs.extend_from_slice(&signers);
+
+            let size_field = (pairs.len() + 8 + 16) as u64;
+            let mut archive = Vec::new();
+            archive.extend_from_slice(&size_field.to_le_bytes());
+            archive.extend_from_slice(&pairs);
+            archive.extend_from_slice(&size_field.to_le_bytes());
+            archive.extend_from_slice(BLOCK_MAGIC);
+
+            let cd_offset = archive.len() as u32;
+            archive.extend_from_slice(&cd);
+            let mut eocd_live = eocd;
+            eocd_live[16..20].copy_from_slice(&cd_offset.to_le_bytes());
+            archive.extend_from_slice(&eocd_live);
+
+            let path = scratch(name);
+            std::fs::write(&path, &archive).unwrap();
+            path
+        };
+
+        // Control: matching certificate SPKI verifies.
+        let good = build_signed_apk("spki-match.apk", &attacker_spki);
+        assert!(verify(&good).is_ok());
+
+        // Mismatch: victim's certificate paired with attacker's signing key is refused.
+        let forged = build_signed_apk("spki-mismatch.apk", &victim_spki);
+        assert_eq!(
+            verify(&forged),
+            Err(Refusal::SignatureInvalid(
+                "the signing certificate's key is not the key that signed"
+            ))
+        );
+    }
+
+    #[test]
+    fn signing_block_sizes_near_u64_max_are_refused_without_overflow() {
+        // Case 1: trailing size_at_end = u64::MAX in locate() (`size_at_end + 8`).
+        let mut tail_overflow = vec![0u8; 8];
+        tail_overflow.extend_from_slice(&u64::MAX.to_le_bytes());
+        tail_overflow.extend_from_slice(BLOCK_MAGIC);
+        tail_overflow.push(0); // 1-byte dummy CD so cd_offset (32) < eocd (33)
+        let mut eocd = [0u8; 22];
+        eocd[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        eocd[16..20].copy_from_slice(&32u32.to_le_bytes());
+        tail_overflow.extend_from_slice(&eocd);
+
+        let p1 = scratch("overflow-tail.apk");
+        std::fs::write(&p1, &tail_overflow).unwrap();
+        assert_eq!(
+            verify(&p1),
+            Err(Refusal::MalformedSigningBlock("the block claims to be larger than the file"))
+        );
+
+        // Case 2: valid trailing size (24 -> block_start = 0), leading declared = u64::MAX (`declared + 8`).
+        let mut head_overflow = u64::MAX.to_le_bytes().to_vec();
+        head_overflow.extend_from_slice(&24u64.to_le_bytes());
+        head_overflow.extend_from_slice(BLOCK_MAGIC);
+        head_overflow.push(0);
+        head_overflow.extend_from_slice(&eocd);
+
+        let p2 = scratch("overflow-head.apk");
+        std::fs::write(&p2, &head_overflow).unwrap();
+        assert_eq!(
+            verify(&p2),
+            Err(Refusal::MalformedSigningBlock("the two size fields disagree"))
+        );
     }
 }
 
