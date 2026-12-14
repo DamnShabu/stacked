@@ -799,12 +799,11 @@ pub fn remember_native(native: *mut std::ffi::c_void) {
 /// document of overrides alone would then take Roblox's own values with it. A second call mid-run is the
 /// mechanism measured to work in [`apply_overrides`]'s three-arm experiment.
 ///
-/// Off its own thread because [`load`] may fetch over HTTP, and this is called
-/// from the main thread's pump. Skipped when no `DF*` override is in force,
+/// The document is loaded off the pump because [`load`] may fetch over HTTP,
+/// and handed to the engine back on the pump by [`pump_pending`]. Skipped when no `DF*` override is in force,
 /// since then there is nothing the reloader took away.
 pub fn reassert_after_reload() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BUSY: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
 
     let native = SETTINGS_NATIVE.load(Ordering::Acquire);
     if native == 0 {
@@ -823,7 +822,7 @@ pub fn reassert_after_reload() {
     if !resolved.keys().any(|k| k.starts_with("DF") && is_roblox_flag(k)) {
         return;
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
+    if REDELIVERY_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(move || {
@@ -834,25 +833,61 @@ pub fn reassert_after_reload() {
         // 240 s one, both re-sends answering 0. The reloader evidently applies
         // what it fetched a little after saying it finished.
         std::thread::sleep(Duration::from_secs(5));
-        if let Some(settings) = load(None) {
-            // SAFETY: `native` is the address of `nativeInitClientSettings`,
-            // resolved against the loaded libroblox.so, which is never unloaded.
-            match unsafe {
-                cordial_linker_sys::game_activity::init_client_settings(
-                    native as *mut std::ffi::c_void,
-                    &settings,
-                    "",
-                    "",
-                )
-            } {
-                Ok(code) => println!(
-                    "  flags: engine reloaded its settings; overrides handed back -> {code}"
-                ),
-                Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
+        match load(None) {
+            Some(settings) => {
+                *PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((native, settings));
             }
+            None => REDELIVERY_BUSY.store(false, Ordering::Release),
         }
-        BUSY.store(false, Ordering::Release);
     });
+}
+
+/// A settings document waiting to be handed back to the engine, with the
+/// native to hand it to. Filled off-thread by [`reassert_after_reload`],
+/// emptied on the pump by [`pump_pending`].
+static PENDING_REDELIVERY: std::sync::Mutex<Option<(usize, String)>> = std::sync::Mutex::new(None);
+
+/// Set while a re-delivery is between the reload line and [`pump_pending`], so
+/// a second reload inside the five seconds does not queue a second document.
+static REDELIVERY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hand a document queued by [`reassert_after_reload`] to the engine.
+///
+/// **Must be called on the thread that delivered the settings at launch**,
+/// which is the one that runs [`crate::android::looper::pump`]. This used to
+/// be called from the short-lived thread that loaded the document, and a
+/// client crashed with a segmentation fault between `7 override(s) applied`
+/// and the `handed back` line that would have followed it, about seven
+/// minutes after rejoining a game. Real Android only ever calls
+/// `nativeInitClientSettings` from its UI thread, and that thread is the pump
+/// here. A fresh thread instead had to be attached to the VM first -- an
+/// insert into jnivm's per-thread `JNIEnv` table while the engine's own
+/// threads look themselves up in it -- and then swapped the engine's settings
+/// from outside every thread the engine itself coordinates. That the race
+/// was the crash is `INFERRED` from where the log stops; it was not
+/// reproduced, and one-in-many is the rate it would be expected to bite at.
+pub fn pump_pending() {
+    use std::sync::atomic::Ordering;
+    let Some((native, settings)) = PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()).take()
+    else {
+        return;
+    };
+    // SAFETY: `native` is the address of `nativeInitClientSettings`, resolved
+    // against the loaded libroblox.so, which is never unloaded, and this runs
+    // on the thread that delivered the settings at launch.
+    match unsafe {
+        cordial_linker_sys::game_activity::init_client_settings(
+            native as *mut std::ffi::c_void,
+            &settings,
+            "",
+            "",
+        )
+    } {
+        Ok(code) => println!("  flags: engine reloaded its settings; overrides handed back -> {code}"),
+        Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
+    }
+    REDELIVERY_BUSY.store(false, Ordering::Release);
 }
 
 #[cfg(test)]

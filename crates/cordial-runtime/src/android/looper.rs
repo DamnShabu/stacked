@@ -1482,6 +1482,12 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
         // copy happened on, and GDK may only be touched from the thread that
         // ran `gtk_init`, which is this one.
         super::clipboard::pump_pending();
+
+        // Settings handed back after the engine's two-minute reload, on this
+        // thread because it is the one that delivered them at launch; see
+        // `client_settings::pump_pending` for the crash calling it from
+        // anywhere else was the likely cause of.
+        crate::client_settings::pump_pending();
     }
 
     // Clean teardown, however the run ended — the timer expiring, the window
