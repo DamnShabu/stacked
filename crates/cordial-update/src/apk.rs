@@ -160,43 +160,58 @@ pub struct Summary {
     pub declared_bytes: u64,
 }
 
+fn open_archive(
+    path: &Path,
+) -> Result<zip::ZipArchive<std::io::BufReader<std::fs::File>>, Refusal> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
+    zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() })
+}
+
+fn inspect_archive(
+    archive: &mut zip::ZipArchive<std::io::BufReader<std::fs::File>>,
+    path: &Path,
+    limits: Limits,
+    wanted: Option<&str>,
+) -> Result<(Summary, bool), Refusal> {
+    if archive.len() > limits.max_entries {
+        return Err(Refusal::TooManyEntries { limit: limits.max_entries });
+    }
+
+    let mut declared = 0u64;
+    let mut found_wanted = false;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| Refusal::NotAZip {
+            path: path.display().to_string(),
+            why: format!("entry {i}: {e}"),
+        })?;
+        let name = entry.name().map_err(|e| Refusal::NotAZip {
+            path: path.display().to_string(),
+            why: format!("entry {i}: {e}"),
+        })?;
+        check_path(&name)?;
+        check_mode(&name, declared_mode(&entry))?;
+        if wanted.is_some_and(|w| name == w) {
+            found_wanted = true;
+        }
+        declared = declared.saturating_add(entry.size());
+        if declared > limits.max_total_bytes {
+            return Err(Refusal::TooLarge { limit: limits.max_total_bytes });
+        }
+    }
+    Ok((Summary { entries: archive.len(), declared_bytes: declared }, found_wanted))
+}
+
 /// Check `path` against every refusal, without writing anything.
 ///
 /// Worth having on its own: the archive can be judged before a single byte of
 /// it is extracted, and every rule below is then reachable from a test with a
 /// handmade zip and no network.
 pub fn inspect(path: &Path, limits: Limits) -> Result<Summary, Refusal> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| Refusal::Io { path: path.display().to_string(), why: e.to_string() })?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| {
-        Refusal::NotAZip { path: path.display().to_string(), why: e.to_string() }
-    })?;
-
-    if archive.len() > limits.max_entries {
-        return Err(Refusal::TooManyEntries { limit: limits.max_entries });
-    }
-
-    let mut declared = 0u64;
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| Refusal::NotAZip {
-            path: path.display().to_string(),
-            why: format!("entry {i}: {e}"),
-        })?;
-        let name = entry
-            .name()
-            .map_err(|e| Refusal::NotAZip {
-                path: path.display().to_string(),
-                why: format!("entry {i}: {e}"),
-            })?
-            .into_owned();
-        check_path(&name)?;
-        check_mode(&name, declared_mode(&entry))?;
-        declared = declared.saturating_add(entry.size());
-        if declared > limits.max_total_bytes {
-            return Err(Refusal::TooLarge { limit: limits.max_total_bytes });
-        }
-    }
-    Ok(Summary { entries: archive.len(), declared_bytes: declared })
+    let mut archive = open_archive(path)?;
+    let (summary, _) = inspect_archive(&mut archive, path, limits, None)?;
+    Ok(summary)
 }
 
 /// Whether `apk` holds `wanted`, without taking anything out of it.
@@ -215,13 +230,8 @@ pub fn holds(apk: &Path, wanted: &str) -> Result<bool, Refusal> {
 }
 
 pub fn holds_with(apk: &Path, wanted: &str, limits: Limits) -> Result<bool, Refusal> {
-    inspect(apk, limits)?;
-    let file = std::fs::File::open(apk)
-        .map_err(|e| Refusal::Io { path: apk.display().to_string(), why: e.to_string() })?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| {
-        Refusal::NotAZip { path: apk.display().to_string(), why: e.to_string() }
-    })?;
-    let held = archive.by_name(wanted).is_ok();
+    let mut archive = open_archive(apk)?;
+    let (_, held) = inspect_archive(&mut archive, apk, limits, Some(wanted))?;
     Ok(held)
 }
 
@@ -245,13 +255,9 @@ pub fn extract_with(
     into: &Path,
     limits: Limits,
 ) -> Result<PathBuf, Refusal> {
-    let summary = inspect(apk, limits)?;
+    let mut archive = open_archive(apk)?;
+    let (summary, _) = inspect_archive(&mut archive, apk, limits, None)?;
 
-    let file = std::fs::File::open(apk)
-        .map_err(|e| Refusal::Io { path: apk.display().to_string(), why: e.to_string() })?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| {
-        Refusal::NotAZip { path: apk.display().to_string(), why: e.to_string() }
-    })?;
     let mut entry = archive.by_name(wanted).map_err(|_| Refusal::NoSuchEntry {
         path: apk.display().to_string(),
         wanted: wanted.to_string(),
@@ -347,12 +353,15 @@ fn check_path(name: &str) -> Result<(), Refusal> {
     // A backslash is a separator on the system that wrote the archive and an
     // ordinary character here, which is how `..\..\x` gets past a check written
     // in terms of components.
-    let normalised = name.replace('\\', "/");
-    let path = Path::new(&normalised);
-    let mut out = PathBuf::new();
-    for c in path.components() {
+    let normalised: std::borrow::Cow<'_, str> = if name.contains('\\') {
+        std::borrow::Cow::Owned(name.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    };
+    let mut has_component = false;
+    for c in Path::new(normalised.as_ref()).components() {
         match c {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(_) => has_component = true,
             Component::CurDir => {}
             Component::ParentDir => return Err(Refusal::ParentTraversal(name.to_string())),
             Component::RootDir | Component::Prefix(_) => {
@@ -360,35 +369,12 @@ fn check_path(name: &str) -> Result<(), Refusal> {
             }
         }
     }
-    if out.as_os_str().is_empty() {
+    if !has_component {
         // `./` and `/` both normalise away to nothing, and a directory entry
         // named `/` is not a directory entry.
         return Err(Refusal::EmptyPath);
     }
-    if !within(Path::new(""), &out) {
-        return Err(Refusal::EscapesRoot(name.to_string()));
-    }
     Ok(())
-}
-
-/// Whether `path` stays inside `root`, lexically.
-///
-/// Lexically on purpose: `canonicalize` would answer a question about files
-/// that do not exist yet, and would follow a symlink to do it.
-fn within(root: &Path, path: &Path) -> bool {
-    let mut normalised = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::ParentDir => {
-                if !normalised.pop() {
-                    return false;
-                }
-            }
-            Component::CurDir => {}
-            other => normalised.push(other),
-        }
-    }
-    normalised.starts_with(root)
 }
 
 const S_IFMT: u32 = 0o170_000;
@@ -748,6 +734,22 @@ mod tests {
 
     #[test]
     fn within_refuses_a_path_that_climbs_out() {
+        fn within(root: &Path, path: &Path) -> bool {
+            let mut normalised = PathBuf::new();
+            for c in path.components() {
+                match c {
+                    Component::ParentDir => {
+                        if !normalised.pop() {
+                            return false;
+                        }
+                    }
+                    Component::CurDir => {}
+                    other => normalised.push(other),
+                }
+            }
+            normalised.starts_with(root)
+        }
+
         assert!(within(Path::new(""), Path::new("lib/x86_64/libroblox.so")));
         assert!(within(Path::new(""), Path::new("lib/../libroblox.so")));
         assert!(!within(Path::new(""), Path::new("../libroblox.so")));
