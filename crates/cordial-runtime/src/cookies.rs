@@ -390,6 +390,36 @@ fn save_to(store: Store, dir: &Path, records: &[(String, Jar)]) -> std::io::Resu
 /// the client is killed. Thirty seconds costs one pull of a small string.
 const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A fingerprint of the last jar that was written successfully, so an
+/// unchanged one is not written again.
+///
+/// The periodic flush runs on the looper thread, and with the keyring store a
+/// write is a D-Bus `CreateItem` the thread waits on for up to five seconds,
+/// after which the secret service rewrites its keyring file. Nothing compared
+/// the jar with the one already stored, so a signed-in client did that round
+/// trip every thirty seconds for the life of the session to store the same
+/// bytes again -- the "saved 5 domain(s), 5950 bytes" line repeating unchanged
+/// across a whole user log. A hash rather than the body, so this copy of the
+/// session is not kept in memory a second time.
+static LAST_WRITTEN: Mutex<Option<u64>> = Mutex::new(None);
+
+/// What [`LAST_WRITTEN`] compares: where the jar goes and every byte of it.
+/// A collision would skip one write of a changed jar until the next change or
+/// the next flush with different contents; at 64 bits that is not a case
+/// worth a second copy of the session.
+fn fingerprint(store: Store, dir: &Path, records: &[(String, Jar)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(&store).hash(&mut h);
+    dir.hash(&mut h);
+    records.len().hash(&mut h);
+    for (host, jar) in records {
+        host.hash(&mut h);
+        jar.expose().hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Pull and write when something has changed, and periodically regardless.
 ///
 /// The hot path: called once per looper poll, so both cheap checks come before
@@ -501,8 +531,20 @@ pub fn flush(reason: &str) {
     }
 
     let dir = crate::profile::active();
-    match save(&dir, &records) {
+    let store = secrets::active();
+    let print = fingerprint(store, &dir, &records);
+    let Ok(mut last) = LAST_WRITTEN.lock() else { return };
+    if *last == Some(print) {
+        // Nothing to say on the periodic tick, for the reason the empty-jar
+        // case above says nothing there either.
+        if reason != "periodic" {
+            println!("  [cookies] {reason}: unchanged since the last save; not rewritten");
+        }
+        return;
+    }
+    match save_to(store, &dir, &records) {
         Ok(()) => {
+            *last = Some(print);
             let bytes: usize = records.iter().map(|(_, j)| j.len()).sum();
             println!(
                 "  [cookies] {reason}: saved {} domain(s), {bytes} bytes to {}",
@@ -706,6 +748,20 @@ mod tests {
 
     fn load(dir: &Path) -> Vec<(String, Jar)> {
         load_from(Store::File, dir)
+    }
+
+    #[test]
+    fn an_unchanged_jar_has_the_same_fingerprint_and_a_changed_one_does_not() {
+        let dir = Path::new("/profiles/a");
+        let jar = |v: &str| vec![("roblox.com".to_string(), Jar::from_stored(v.into()))];
+        let a = fingerprint(Store::File, dir, &jar("a=b"));
+        assert_eq!(a, fingerprint(Store::File, dir, &jar("a=b")), "same jar, same place");
+        assert_ne!(a, fingerprint(Store::File, dir, &jar("a=c")), "a refreshed value is written");
+        assert_ne!(a, fingerprint(Store::File, Path::new("/profiles/b"), &jar("a=b")));
+        assert_ne!(a, fingerprint(Store::Keyring, dir, &jar("a=b")), "a new store is written");
+        let mut two = jar("a=b");
+        two.push(("auth.roblox.com".into(), Jar::from_stored("x=y".into())));
+        assert_ne!(a, fingerprint(Store::File, dir, &two), "a new host is written");
     }
 
     #[test]
