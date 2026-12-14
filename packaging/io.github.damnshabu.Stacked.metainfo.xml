@@ -124,6 +124,15 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.2" date="2026-12-14">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.2</url>
+      <description>
+        <p>
+          X11: fixes two causes of random crashes on older systems such as
+          Ubuntu 22.04.
+        </p>
+      </description>
+    </release>
     <release version="0.26.1" date="2026-12-14">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.1</url>
       <description>
