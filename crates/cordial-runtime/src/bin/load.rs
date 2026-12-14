@@ -3382,7 +3382,8 @@ fn main() -> ExitCode {
 
                                         let files = files.clone();
                                         let cache = cache.clone();
-                                        let steps: Vec<(&str, Box<dyn Fn(*mut std::ffi::c_void) -> Result<(), String>>)> = vec![
+                                        type InitStepFn = Box<dyn Fn(*mut std::ffi::c_void) -> Result<(), String>>;
+                                        let steps: Vec<(&str, InitStepFn)> = vec![
                                             (
                                                 "Java_com_roblox_client_JNIAAssetManagerSetup_initNative",
                                                 Box::new(|f| {
@@ -4721,13 +4722,13 @@ fn main() -> ExitCode {
                                                         if retry_on {
                                                             match retry_f {
                                                                 None => println!("  late retry: not exported"),
-                                                                // SAFETY: as above.
                                                                 Some(f) => {
                                                                     // `nativeRetryInit` rebuilds the Lua app shell
                                                                     // from scratch, so a `--join-url` published to
                                                                     // the first one is stale once this runs -- see
                                                                     // `deeplink::redeliver_before_retry`'s own doc.
                                                                     cordial_runtime::deeplink::redeliver_before_retry(lib);
+                                                                    // SAFETY: `f` is a native resolved by symbol lookup against the loaded libroblox.so, which is never unloaded.
                                                                     match unsafe { linker::game_activity::appbridge_call_bare(f as *mut std::ffi::c_void) } {
                                                                         Ok(()) => println!("  late retry: nativeRetryInit ok"),
                                                                         Err(e) => println!("  late retry failed: {e}"),
@@ -4856,13 +4857,13 @@ fn main() -> ExitCode {
                                                     if std::env::var("CORDIAL_LATE_RETRY").map_or(true, |v| v != "off") {
                                                         match lib.symbol("Java_com_roblox_client_startup_MainGameActivity_nativeRetryInit") {
                                                             None => println!("  late retry: not exported"),
-                                                            // SAFETY: `f` is a native resolved via a symbol lookup against the loaded libroblox.so, which is never unloaded.
                                                             Some(f) => {
                                                                 // `nativeRetryInit` rebuilds the Lua app shell
                                                                 // from scratch, so a `--join-url` published to
                                                                 // the first one is stale once this runs -- see
                                                                 // `deeplink::redeliver_before_retry`'s own doc.
                                                                 cordial_runtime::deeplink::redeliver_before_retry(lib);
+                                                                // SAFETY: `f` is a native resolved via a symbol lookup against the loaded libroblox.so, which is never unloaded.
                                                                 match unsafe { linker::game_activity::appbridge_call_bare(f) } {
                                                                     Ok(()) => println!("  late retry: nativeRetryInit ok"),
                                                                     Err(e) => println!("  late retry failed: {e}"),
@@ -5288,16 +5289,15 @@ fn main() -> ExitCode {
     // shutdown belongs with instance lifecycle in core; until then, reporting a
     // teardown crash as a load failure would be actively misleading.
     //
-    // SAFETY: _exit is async-signal-safe and terminates without running any
-    // handler. Plugin processes, the one thing the kernel would not reclaim,
-    // were killed above.
-    //
     // **5 when no window could be opened, because 0 was a lie.** Under gamescope
     // the client printed "no window: ..." and left with status 0, so a launcher
     // reported a clean exit for a run that never showed anything, and a program
     // that starts clients per account had no way to tell a game from a failure
     // to start one.
     let status = if WINDOW_FAILED.load(std::sync::atomic::Ordering::Relaxed) { 5 } else { 0 };
+    // SAFETY: _exit is async-signal-safe and terminates without running any
+    // handler. Plugin processes, the one thing the kernel would not reclaim,
+    // were killed above.
     unsafe { libc_exit(status) }
 }
 

@@ -317,9 +317,10 @@ fn noexec(dir: &Path) -> Result<bool, String> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes())
         .map_err(|_| format!("{} contains a NUL byte", dir.display()))?;
-    // SAFETY: `path` is a valid NUL-terminated string and `stat` is a plain
-    // out-parameter of the right type, zero-initialised.
+    // SAFETY: `libc::statvfs` is a C struct of integer fields where all-zero is valid.
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid NUL-terminated string and `stat` is a writable
+    // `libc::statvfs` out-parameter.
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Err(format!("could not statvfs {}: {}", dir.display(), io::Error::last_os_error()));
     }

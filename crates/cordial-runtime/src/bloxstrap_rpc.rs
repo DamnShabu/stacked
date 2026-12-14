@@ -121,6 +121,7 @@ pub enum Slot<T> {
 // Written out rather than derived because `#[derive(Default)]` on a generic
 // would bound `T: Default`, and `Slot<Image>` has no business requiring an
 // `Image` that means nothing. The starting state does not depend on `T`.
+#[allow(clippy::derivable_impls)]
 impl<T> Default for Slot<T> {
     fn default() -> Self {
         Slot::Default
@@ -174,6 +175,8 @@ pub struct RichPresence {
     pub clamped: Vec<&'static str>,
 }
 
+// Written out rather than derived so `Update<Image>` does not require `Image: Default`.
+#[allow(clippy::derivable_impls)]
 impl<T> Default for Update<T> {
     fn default() -> Self {
         Update::Keep

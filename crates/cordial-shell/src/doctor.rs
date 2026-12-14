@@ -546,6 +546,9 @@ mod tests {
         // variable concurrently.
         unsafe { std::env::set_var("VK_DRIVER_FILES", &icd) };
         let found = vulkan_drivers();
+        // SAFETY: UNVERIFIED -- other tests in cordial-shell (e.g.
+        // host_window::tests and doctor::tests::every_check_that_is_not_ok_says_what_to_do_or_why_it_cannot)
+        // call env::set_var or vulkan_drivers concurrently unless tests run single-threaded.
         unsafe { std::env::remove_var("VK_DRIVER_FILES") };
         assert_eq!(found, vec!["test_icd.json".to_string()]);
     }

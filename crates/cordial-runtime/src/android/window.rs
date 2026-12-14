@@ -144,41 +144,100 @@ impl Xlib {
             return Err("libX11.so.6 is not available".into());
         }
         macro_rules! sym {
-            ($name:literal) => {{
+            ($name:literal, $ty:ty) => {{
                 let name = CString::new($name).unwrap();
-                // SAFETY: the handle is open and the names are Xlib's documented
-                // exports, so the signatures are the ones declared above.
+                // SAFETY: the handle is open and `name` is a NUL-terminated C string.
                 let p = unsafe { dlsym(lib, name.as_ptr()) };
                 if p.is_null() {
                     return Err(format!("libX11 has no {}", $name));
                 }
-                unsafe { std::mem::transmute(p) }
+                // SAFETY: `p` is non-null and resolved from `libX11.so.6` for
+                // `$name`, whose documented Xlib signature matches `$ty`.
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         Ok(Xlib {
-            open_display: sym!("XOpenDisplay"),
-            default_root_window: sym!("XDefaultRootWindow"),
-            create_simple_window: sym!("XCreateSimpleWindow"),
-            map_window: sym!("XMapWindow"),
-            unmap_window: sym!("XUnmapWindow"),
-            store_name: sym!("XStoreName"),
-            flush: sym!("XFlush"),
-            destroy_window: sym!("XDestroyWindow"),
-            select_input: sym!("XSelectInput"),
-            set_wm_normal_hints: sym!("XSetWMNormalHints"),
-            set_class_hint: sym!("XSetClassHint"),
-            set_wm_hints: sym!("XSetWMHints"),
-            move_window: sym!("XMoveWindow"),
-            intern_atom: sym!("XInternAtom"),
-            set_wm_protocols: sym!("XSetWMProtocols"),
-            change_property: sym!("XChangeProperty"),
-            send_event: sym!("XSendEvent"),
-            sync: sym!("XSync"),
-            connection_number: sym!("XConnectionNumber"),
-            pending: sym!("XPending"),
-            next_event: sym!("XNextEvent"),
-            peek_event: sym!("XPeekEvent"),
-            check_mask_event: sym!("XCheckMaskEvent"),
+            open_display: sym!("XOpenDisplay", unsafe extern "C" fn(*const c_char) -> Display),
+            default_root_window: sym!(
+                "XDefaultRootWindow",
+                unsafe extern "C" fn(Display) -> Window
+            ),
+            create_simple_window: sym!(
+                "XCreateSimpleWindow",
+                unsafe extern "C" fn(
+                    Display,
+                    Window,
+                    c_int,
+                    c_int,
+                    u32,
+                    u32,
+                    u32,
+                    c_ulong,
+                    c_ulong,
+                ) -> Window
+            ),
+            map_window: sym!("XMapWindow", unsafe extern "C" fn(Display, Window) -> c_int),
+            unmap_window: sym!("XUnmapWindow", unsafe extern "C" fn(Display, Window) -> c_int),
+            store_name: sym!(
+                "XStoreName",
+                unsafe extern "C" fn(Display, Window, *const c_char) -> c_int
+            ),
+            flush: sym!("XFlush", unsafe extern "C" fn(Display) -> c_int),
+            destroy_window: sym!("XDestroyWindow", unsafe extern "C" fn(Display, Window) -> c_int),
+            select_input: sym!("XSelectInput", unsafe extern "C" fn(Display, Window, c_long)),
+            set_wm_normal_hints: sym!(
+                "XSetWMNormalHints",
+                unsafe extern "C" fn(Display, Window, *mut XSizeHints)
+            ),
+            set_class_hint: sym!(
+                "XSetClassHint",
+                unsafe extern "C" fn(Display, Window, *mut XClassHint) -> c_int
+            ),
+            set_wm_hints: sym!(
+                "XSetWMHints",
+                unsafe extern "C" fn(Display, Window, *mut XWMHints) -> c_int
+            ),
+            move_window: sym!(
+                "XMoveWindow",
+                unsafe extern "C" fn(Display, Window, c_int, c_int) -> c_int
+            ),
+            intern_atom: sym!(
+                "XInternAtom",
+                unsafe extern "C" fn(Display, *const c_char, c_int) -> c_ulong
+            ),
+            set_wm_protocols: sym!(
+                "XSetWMProtocols",
+                unsafe extern "C" fn(Display, Window, *mut c_ulong, c_int) -> c_int
+            ),
+            change_property: sym!(
+                "XChangeProperty",
+                unsafe extern "C" fn(
+                    Display,
+                    Window,
+                    c_ulong,
+                    c_ulong,
+                    c_int,
+                    c_int,
+                    *const u8,
+                    c_int,
+                ) -> c_int
+            ),
+            send_event: sym!(
+                "XSendEvent",
+                unsafe extern "C" fn(Display, Window, c_int, c_long, *mut c_void) -> c_int
+            ),
+            sync: sym!("XSync", unsafe extern "C" fn(Display, c_int) -> c_int),
+            connection_number: sym!(
+                "XConnectionNumber",
+                unsafe extern "C" fn(Display) -> c_int
+            ),
+            pending: sym!("XPending", unsafe extern "C" fn(Display) -> c_int),
+            next_event: sym!("XNextEvent", unsafe extern "C" fn(Display, *mut c_void) -> c_int),
+            peek_event: sym!("XPeekEvent", unsafe extern "C" fn(Display, *mut c_void) -> c_int),
+            check_mask_event: sym!(
+                "XCheckMaskEvent",
+                unsafe extern "C" fn(Display, c_long, *mut c_void) -> c_int
+            ),
             detectable_autorepeat: {
                 // SAFETY: the handle is open and the name is XKB's documented
                 // export; null is mapped to `None`, never called.
@@ -193,15 +252,83 @@ impl Xlib {
                     })
                 }
             },
-            grab_pointer: sym!("XGrabPointer"),
-            ungrab_pointer: sym!("XUngrabPointer"),
-            warp_pointer: sym!("XWarpPointer"),
-            query_pointer: sym!("XQueryPointer"),
-            lookup_string: sym!("XLookupString"),
-            create_bitmap_from_data: sym!("XCreateBitmapFromData"),
-            create_pixmap_cursor: sym!("XCreatePixmapCursor"),
-            define_cursor: sym!("XDefineCursor"),
-            free_pixmap: sym!("XFreePixmap"),
+            grab_pointer: sym!(
+                "XGrabPointer",
+                unsafe extern "C" fn(
+                    Display,
+                    Window,
+                    c_int,
+                    c_uint,
+                    c_int,
+                    c_int,
+                    Window,
+                    c_ulong,
+                    c_ulong,
+                ) -> c_int
+            ),
+            ungrab_pointer: sym!(
+                "XUngrabPointer",
+                unsafe extern "C" fn(Display, c_ulong) -> c_int
+            ),
+            warp_pointer: sym!(
+                "XWarpPointer",
+                unsafe extern "C" fn(
+                    Display,
+                    Window,
+                    Window,
+                    c_int,
+                    c_int,
+                    c_uint,
+                    c_uint,
+                    c_int,
+                    c_int,
+                ) -> c_int
+            ),
+            query_pointer: sym!(
+                "XQueryPointer",
+                unsafe extern "C" fn(
+                    Display,
+                    Window,
+                    *mut Window,
+                    *mut Window,
+                    *mut c_int,
+                    *mut c_int,
+                    *mut c_int,
+                    *mut c_int,
+                    *mut c_uint,
+                ) -> c_int
+            ),
+            lookup_string: sym!(
+                "XLookupString",
+                unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut c_char,
+                    c_int,
+                    *mut c_ulong,
+                    *mut c_void,
+                ) -> c_int
+            ),
+            create_bitmap_from_data: sym!(
+                "XCreateBitmapFromData",
+                unsafe extern "C" fn(Display, Window, *const c_char, c_uint, c_uint) -> c_ulong
+            ),
+            create_pixmap_cursor: sym!(
+                "XCreatePixmapCursor",
+                unsafe extern "C" fn(
+                    Display,
+                    c_ulong,
+                    c_ulong,
+                    *mut XColor,
+                    *mut XColor,
+                    c_uint,
+                    c_uint,
+                ) -> c_ulong
+            ),
+            define_cursor: sym!(
+                "XDefineCursor",
+                unsafe extern "C" fn(Display, Window, c_ulong) -> c_int
+            ),
+            free_pixmap: sym!("XFreePixmap", unsafe extern "C" fn(Display, c_ulong) -> c_int),
         })
     }
 }
@@ -381,8 +508,12 @@ struct Geometry {
     format: i32,
 }
 
-// The window lives for the process and X11 calls are serialised by the caller.
+// SAFETY: `display` is an open Xlib `Display*` that lives for the process and
+// holds no Rust thread-local state; all other fields are `Send`.
 unsafe impl Send for HostWindow {}
+// SAFETY: UNVERIFIED -- `self.display` is shared via `WINDOW` (`OnceLock`) and
+// `egl_native_display()` across the pump thread, render thread (EGL/Vulkan), and
+// `devctl` thread (`set_fullscreen`), without `XInitThreads` or a lock serialising Xlib calls.
 unsafe impl Sync for HostWindow {}
 
 static WINDOW: OnceLock<HostWindow> = OnceLock::new();
@@ -613,8 +744,6 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
         );
     }
 
-    // SAFETY: `display` is open; the geometry and border/background pixels are
-    // plain values.
     CURRENT_DISPLAY.store(display as usize, std::sync::atomic::Ordering::Relaxed);
     let place = placement(width as c_int, height as c_int);
     // Reported always, not behind a trace flag: "the window opened on the wrong
@@ -633,6 +762,9 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
     // corner of the screen.
     let (width, height) = (place.width as u32, place.height as u32);
 
+    // SAFETY: UNVERIFIED -- `display` is open and non-null and Xlib hint/string
+    // arguments are live for each call, but `msg: [u8; 96]` only guarantees
+    // 1-byte alignment while `send` writes `c_int`/`c_ulong`/`c_long` through cast pointers.
     let (window, conn_fd, wm_protocols, wm_delete_window) = unsafe {
         let root = (xlib.default_root_window)(display);
         let w = (xlib.create_simple_window)(display, root, ox, oy, width, height, 0, 0, 0);
@@ -1111,8 +1243,8 @@ impl HostWindow {
         }
 
         let centre = (width / 2, height / 2);
-        let root =
-            unsafe { (self.xlib.default_root_window)(self.display) };
+        // SAFETY: `self.display` is the open Xlib display owned by `HostWindow`.
+        let root = unsafe { (self.xlib.default_root_window)(self.display) };
 
         let mut root_return = 0;
         let mut child_return = 0;
@@ -1122,6 +1254,8 @@ impl HostWindow {
         let mut win_y = 0;
         let mut mask = 0;
 
+        // SAFETY: `self.display` and `root` are live X11 handles and all seven
+        // out-pointers are valid stack locals.
         let queried = unsafe {
             (self.xlib.query_pointer)(
                 self.display,
@@ -1143,6 +1277,7 @@ impl HostWindow {
         // owner_events = True
         // pointer_mode = GrabModeAsync
         // keyboard_mode = GrabModeAsync
+        // SAFETY: `self.display` and `self.window` are live X11 handles owned by `HostWindow`.
         let result = unsafe {
             (self.xlib.grab_pointer)(
                 self.display,
@@ -1185,6 +1320,9 @@ impl HostWindow {
             state.saved_root = saved_root;
         }
 
+        // SAFETY: UNVERIFIED -- `self.display` and `self.window` are live X11
+        // handles, but `scratch: [u8; 256]` only guarantees 1-byte alignment
+        // where `XCheckMaskEvent` expects an `XEvent`-aligned buffer.
         unsafe {
             (self.xlib.warp_pointer)(
                 self.display,
@@ -1277,6 +1415,8 @@ impl HostWindow {
             return;
         }
 
+        // SAFETY: `self.display` is the live X11 display owned by `HostWindow`,
+        // and `root` is its default root window.
         unsafe {
             // X11 CurrentTime is 0.
             (self.xlib.ungrab_pointer)(self.display, 0);
@@ -1725,6 +1865,7 @@ impl HostWindow {
                     state.ignore_next_warp = true;
                     drop(state);
 
+                    // SAFETY: `self.display` and `self.window` are live X11 handles owned by `HostWindow`.
                     unsafe {
                         (self.xlib.warp_pointer)(
                             self.display,
@@ -1851,6 +1992,8 @@ impl HostWindow {
                 std::ptr::null_mut(),
             )
         };
+        // SAFETY: UNVERIFIED -- `buf` holds a 256-byte `XKeyEvent`, but
+        // `&mut [u8; 256]` only guarantees 1-byte alignment where `XInputEvent` needs 8-byte alignment.
         let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
         let fallback = keysym_text_fallback(n, ev.state, keysym);
         let mut fallback_buf = [0u8; 4];
@@ -2040,14 +2183,20 @@ impl HostWindow {
             // `XEvent` union on every platform Xlib ships for; `buf` is live
             // for the call.
             unsafe { (self.xlib.next_event)(self.display, buf.as_mut_ptr() as *mut c_void) };
+            // SAFETY: UNVERIFIED -- `buf` holds an `XEvent` whose leading field is
+            // `c_int`, but `[u8; 256]` only guarantees 1-byte alignment.
             let event_type = unsafe { *(buf.as_ptr() as *const c_int) };
 
             match event_type {
                 BUTTON_PRESS | BUTTON_RELEASE => {
+                    // SAFETY: UNVERIFIED -- `buf` holds a button event (`XInputEvent`
+                    // prefix), but `[u8; 256]` only guarantees 1-byte alignment.
                     let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
                     self.dispatch_button(handle, ev, event_type == BUTTON_PRESS);
                 }
                 MOTION_NOTIFY => {
+                    // SAFETY: UNVERIFIED -- `buf` holds a motion event (`XInputEvent`
+                    // prefix), but `[u8; 256]` only guarantees 1-byte alignment.
                     let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
                     self.dispatch_motion(handle, ev);
                 }
@@ -2123,8 +2272,12 @@ impl HostWindow {
                     // `message_type` is WM_PROTOCOLS and whose first data word
                     // is the delete atom -- the same offsets `open` writes by
                     // hand. Read unaligned, since `buf` is a byte array.
+                    // SAFETY: `buf` is 256 bytes filled by `XNextEvent` for a `ClientMessage`;
+                    // on LP64, `message_type` is at byte 40 and `read_unaligned` needs no alignment.
                     let message_type =
                         unsafe { std::ptr::read_unaligned(buf.as_ptr().add(40) as *const c_ulong) };
+                    // SAFETY: `buf` is 256 bytes filled by `XNextEvent` for a `ClientMessage`;
+                    // on LP64, `data.l[0]` is at byte 56 and `read_unaligned` needs no alignment.
                     let protocol =
                         unsafe { std::ptr::read_unaligned(buf.as_ptr().add(56) as *const c_ulong) };
                     if message_type == self.wm_protocols && protocol == self.wm_delete_window {

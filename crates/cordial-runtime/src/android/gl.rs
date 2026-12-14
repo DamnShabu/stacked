@@ -102,30 +102,51 @@ impl Api {
         }
 
         macro_rules! get {
-            ($name:literal) => {
+            ($name:literal, $ty:ty) => {
                 // SAFETY: the address came from dlsym on the host's libEGL or
                 // libGLESv2 for exactly this name, so the signature is the one
                 // Khronos specifies.
-                unsafe { std::mem::transmute(address(&resolved, $name)?) }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(address(&resolved, $name)?) }
             };
         }
 
         Ok(Api {
-            get_display: get!("eglGetDisplay"),
-            initialize: get!("eglInitialize"),
-            choose_config: get!("eglChooseConfig"),
-            create_pbuffer: get!("eglCreatePbufferSurface"),
-            create_window_surface: get!("eglCreateWindowSurface"),
-            swap_buffers: get!("eglSwapBuffers"),
-            create_context: get!("eglCreateContext"),
-            make_current: get!("eglMakeCurrent"),
-            get_error: get!("eglGetError"),
-            terminate: get!("eglTerminate"),
-            clear_color: get!("glClearColor"),
-            clear: get!("glClear"),
-            read_pixels: get!("glReadPixels"),
-            viewport: get!("glViewport"),
-            gl_get_string: get!("glGetString"),
+            get_display: get!("eglGetDisplay", extern "C" fn(*mut c_void) -> Display),
+            initialize: get!(
+                "eglInitialize",
+                extern "C" fn(Display, *mut i32, *mut i32) -> u32
+            ),
+            choose_config: get!(
+                "eglChooseConfig",
+                extern "C" fn(Display, *const i32, *mut Config, i32, *mut i32) -> u32
+            ),
+            create_pbuffer: get!(
+                "eglCreatePbufferSurface",
+                extern "C" fn(Display, Config, *const i32) -> Surface
+            ),
+            create_window_surface: get!(
+                "eglCreateWindowSurface",
+                extern "C" fn(Display, Config, u64, *const i32) -> Surface
+            ),
+            swap_buffers: get!("eglSwapBuffers", extern "C" fn(Display, Surface) -> u32),
+            create_context: get!(
+                "eglCreateContext",
+                extern "C" fn(Display, Config, Context, *const i32) -> Context
+            ),
+            make_current: get!(
+                "eglMakeCurrent",
+                extern "C" fn(Display, Surface, Surface, Context) -> u32
+            ),
+            get_error: get!("eglGetError", extern "C" fn() -> i32),
+            terminate: get!("eglTerminate", extern "C" fn(Display) -> u32),
+            clear_color: get!("glClearColor", extern "C" fn(f32, f32, f32, f32)),
+            clear: get!("glClear", extern "C" fn(u32)),
+            read_pixels: get!(
+                "glReadPixels",
+                extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void)
+            ),
+            viewport: get!("glViewport", extern "C" fn(i32, i32, i32, i32)),
+            gl_get_string: get!("glGetString", extern "C" fn(u32) -> *const c_char),
         })
     }
 

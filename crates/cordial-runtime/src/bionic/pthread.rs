@@ -286,8 +286,11 @@ pub unsafe extern "C" fn cond_init(cond: *mut c_void, attr: *const c_void) -> c_
     let c = unsafe { &mut *(cond as *mut BionicCond) };
     // An explicit init on an object we already wrapped replaces it, matching
     // glibc's "undefined behaviour, but do something sane" posture.
+    // SAFETY: `c` is a live `BionicCond` per the cast above.
     unsafe { destroy_backing(&c.state, &c.real_lo, &c.real_hi, pthread_cond_destroy) };
     c.state.store(UNINIT, Ordering::Release);
+    // SAFETY: `c` is a live `BionicCond`; `attr` is null or a valid
+    // `pthread_condattr_t` per `cond_init`'s contract.
     let backing = unsafe {
         resolve(&c.state, &c.real_lo, &c.real_hi, |p| {
             pthread_cond_init(p, attr);
@@ -306,6 +309,7 @@ pub extern "C" fn cond_destroy(cond: *mut c_void) -> c_int {
     }
     // SAFETY: as above.
     let c = unsafe { &mut *(cond as *mut BionicCond) };
+    // SAFETY: `c` is a live `BionicCond` per the cast above.
     unsafe { destroy_backing(&c.state, &c.real_lo, &c.real_hi, pthread_cond_destroy) };
     0
 }
@@ -344,6 +348,8 @@ macro_rules! cond_op {
             }
             // SAFETY: bionic's contract is a pointer to a 48-byte pthread_cond_t.
             let c = unsafe { &mut *(cond as *mut BionicCond) };
+            // SAFETY: `c` is a live `BionicCond`; `resolve` allocates 128 bytes
+            // for glibc's 48-byte `pthread_cond_t`.
             let backing = unsafe {
                 resolve(&c.state, &c.real_lo, &c.real_hi, |p| {
                     pthread_cond_init(p, std::ptr::null());
@@ -352,6 +358,7 @@ macro_rules! cond_op {
             if backing.is_null() {
                 return libc_einval();
             }
+            // SAFETY: `backing` is a non-null initialised glibc `pthread_cond_t`.
             unsafe { $glibc(backing) }
         }
     };
@@ -397,6 +404,8 @@ fn cond_backing(cond: *mut c_void) -> Option<*mut c_void> {
     }
     // SAFETY: bionic's contract is a pointer to a 48-byte pthread_cond_t.
     let c = unsafe { &mut *(cond as *mut BionicCond) };
+    // SAFETY: `c` is a live `BionicCond`; `resolve` allocates 128 bytes for
+    // glibc's 48-byte `pthread_cond_t`.
     let backing = unsafe {
         resolve(&c.state, &c.real_lo, &c.real_hi, |p| {
             pthread_cond_init(p, std::ptr::null());
@@ -413,8 +422,11 @@ pub extern "C" fn semaphore_init(sem: *mut c_void, pshared: c_int, value: u32) -
     }
     // SAFETY: bionic's contract is a pointer to a 16-byte sem_t.
     let s = unsafe { &mut *(sem as *mut BionicSem) };
+    // SAFETY: `s` is a live `BionicSem` per the cast above.
     unsafe { destroy_backing(&s.state, &s.real_lo, &s.real_hi, sem_destroy) };
     s.state.store(UNINIT, Ordering::Release);
+    // SAFETY: `s` is a live `BionicSem`; `sem_init` writes a 32-byte glibc
+    // `sem_t` into `BACKING_SIZE` (128) bytes.
     let backing = unsafe {
         resolve(&s.state, &s.real_lo, &s.real_hi, |p| {
             sem_init(p, pshared, value);
@@ -433,6 +445,7 @@ pub extern "C" fn semaphore_destroy(sem: *mut c_void) -> c_int {
     }
     // SAFETY: as above.
     let s = unsafe { &mut *(sem as *mut BionicSem) };
+    // SAFETY: `s` is a live `BionicSem` per the cast above.
     unsafe { destroy_backing(&s.state, &s.real_lo, &s.real_hi, sem_destroy) };
     0
 }
@@ -448,6 +461,8 @@ macro_rules! sem_op {
             // Unlike condition variables a semaphore has no static initialiser,
             // so reaching here uninitialised means sem_init was skipped. Create
             // a zero-count semaphore rather than crashing.
+            // SAFETY: `s` is a live `BionicSem`; `sem_init` writes a 32-byte
+            // glibc `sem_t` into `BACKING_SIZE` (128) bytes.
             let backing = unsafe {
                 resolve(&s.state, &s.real_lo, &s.real_hi, |p| {
                     sem_init(p, 0, 0);
@@ -456,6 +471,7 @@ macro_rules! sem_op {
             if backing.is_null() {
                 return libc_einval();
             }
+            // SAFETY: `backing` is a non-null initialised glibc `sem_t`.
             unsafe { $glibc(backing) }
         }
     };

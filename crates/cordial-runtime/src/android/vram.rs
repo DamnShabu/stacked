@@ -461,14 +461,14 @@ pub fn summary() -> String {
     );
     if let Some((p, b)) = query() {
         let heaps = rd::<u32>(&p.0, 276).min(16) as usize;
-        for h in 0..heaps {
+        for (h, heap_live) in HEAP_LIVE.iter().enumerate().take(heaps) {
             let size = rd::<u64>(&p.0, 280 + h * 16);
             let flags = rd::<u32>(&p.0, 288 + h * 16);
             let budget = rd::<u64>(&b.0, 16 + h * 8);
             let usage = rd::<u64>(&b.0, 144 + h * 8);
             s += &format!(
                 "; heap{h} engine {}, {}/{} MiB used/budget, size {}{}",
-                HEAP_LIVE[h].load(Relaxed) / MIB,
+                heap_live.load(Relaxed) / MIB,
                 usage / MIB,
                 budget / MIB,
                 size / MIB,

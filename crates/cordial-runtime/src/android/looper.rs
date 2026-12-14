@@ -133,23 +133,22 @@ mod census {
 
     impl Slot {
         const fn new() -> Slot {
-            const Z: AtomicU64 = AtomicU64::new(0);
             Slot {
-                tid: Z,
-                calls: Z,
-                t_block: Z,
-                t_zero: Z,
-                t_short: Z,
-                t_long: Z,
-                r_empty: Z,
-                r_wake: Z,
-                r_callback: Z,
-                r_ident: Z,
-                r_unclaimed: Z,
-                last_unclaimed_fd: Z,
-                ns: Z,
-                ns_samples: Z,
-                prev_calls: Z,
+                tid: AtomicU64::new(0),
+                calls: AtomicU64::new(0),
+                t_block: AtomicU64::new(0),
+                t_zero: AtomicU64::new(0),
+                t_short: AtomicU64::new(0),
+                t_long: AtomicU64::new(0),
+                r_empty: AtomicU64::new(0),
+                r_wake: AtomicU64::new(0),
+                r_callback: AtomicU64::new(0),
+                r_ident: AtomicU64::new(0),
+                r_unclaimed: AtomicU64::new(0),
+                last_unclaimed_fd: AtomicU64::new(0),
+                ns: AtomicU64::new(0),
+                ns_samples: AtomicU64::new(0),
+                prev_calls: AtomicU64::new(0),
             }
         }
     }
@@ -1080,11 +1079,9 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                     );
                 }
             }
-            if motion_look {
-                if game_activity_handle.is_some() {
-                    let (x, y) = (640.0 + 100.0 * (t as f32).sin(), 360.0 + 100.0 * (t as f32).cos());
-                    super::input::pass_mouse_move(x, y);
-                }
+            if motion_look && game_activity_handle.is_some() {
+                let (x, y) = (640.0 + 100.0 * (t as f32).sin(), 360.0 + 100.0 * (t as f32).cos());
+                super::input::pass_mouse_move(x, y);
             }
             if motion_ping {
                 // Fixed position -- see `ping-on`'s own comment. Deliberately
@@ -1936,9 +1933,9 @@ extern "C" fn looper_poll_once(
         && l.empty_zero_streak.load(Ordering::Relaxed) >= IDLE_SPIN_THRESHOLD
     {
         POLLS_COALESCED.fetch_add(1, Ordering::Relaxed);
+        let ts = Timespec { tv_sec: 0, tv_nsec: backoff_ns as i64 };
         // SAFETY: a plain relative sleep on this thread; the struct is
         // fully initialised and the call cannot fail in a way that matters.
-        let ts = Timespec { tv_sec: 0, tv_nsec: backoff_ns as i64 };
         unsafe { nanosleep(&ts, std::ptr::null_mut()) };
     }
 

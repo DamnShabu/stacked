@@ -274,10 +274,10 @@ struct HostVulkan {
         unsafe extern "C" fn(*const c_char, *mut u32, *mut VkExtensionProperties) -> i32,
 }
 
-// Only ever read after `OnceLock` initialisation; the fields are plain function
-// pointers into a library that, like every other host library this runtime
-// opens, is never closed.
+// SAFETY: `HostVulkan` is only read after `OnceLock` initialisation, and its
+// fields are plain function pointers into a host library that is never closed.
 unsafe impl Send for HostVulkan {}
+// SAFETY: all fields are immutable function pointers with no interior mutability.
 unsafe impl Sync for HostVulkan {}
 
 static HOST: OnceLock<Option<HostVulkan>> = OnceLock::new();
@@ -360,6 +360,8 @@ fn load_host() -> Option<HostVulkan> {
     // SAFETY: `gipa` came from the host loader and `instance = NULL` is its
     // documented way to ask for global commands.
     let create_instance = unsafe { gipa(std::ptr::null_mut(), c"vkCreateInstance".as_ptr()) };
+    // SAFETY: `gipa` came from the host loader and `instance = NULL` is its
+    // documented way to ask for global commands.
     let enum_ext = unsafe {
         gipa(
             std::ptr::null_mut(),
@@ -372,9 +374,20 @@ fn load_host() -> Option<HostVulkan> {
 
     Some(HostVulkan {
         get_instance_proc_addr: gipa,
-        // SAFETY: resolved from the host loader for exactly these names.
-        create_instance: unsafe { std::mem::transmute(create_instance) },
-        enumerate_instance_extension_properties: unsafe { std::mem::transmute(enum_ext) },
+        // SAFETY: resolved from the host loader for `vkCreateInstance`.
+        create_instance: unsafe {
+            std::mem::transmute::<
+                *mut c_void,
+                unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut *mut c_void) -> i32,
+            >(create_instance)
+        },
+        // SAFETY: resolved from the host loader for `vkEnumerateInstanceExtensionProperties`.
+        enumerate_instance_extension_properties: unsafe {
+            std::mem::transmute::<
+                *mut c_void,
+                unsafe extern "C" fn(*const c_char, *mut u32, *mut VkExtensionProperties) -> i32,
+            >(enum_ext)
+        },
     })
 }
 
@@ -515,6 +528,8 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // meant the present counter never incremented and a perfectly healthy
         // Vulkan session read as "nothing is drawing".
         b"vkGetDeviceProcAddr" => {
+            // SAFETY: `h.get_instance_proc_addr` is the host loader's `vkGetInstanceProcAddr`,
+            // `instance` is a live `VkInstance`, and `name` was verified non-null and NUL-terminated above.
             HOST_GET_DEVICE_PROC_ADDR.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -522,6 +537,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             vk_get_device_proc_addr as *const () as *mut c_void
         }
         b"vkQueuePresentKHR" => {
+            // SAFETY: as above.
             HOST_QUEUE_PRESENT.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -534,6 +550,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // `VkDevice`; this is the one call that sees both, so it is where the
         // association is recorded. See [`vk_create_device`].
         b"vkCreateDevice" => {
+            // SAFETY: as above.
             HOST_CREATE_DEVICE.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -548,6 +565,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // which is exactly the class of "the switch appears to work and does
         // nothing" this file already has one comment about.
         b"vkCreateSwapchainKHR" => {
+            // SAFETY: as above.
             HOST_CREATE_SWAPCHAIN.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -556,6 +574,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         }
         // Roblox compatibility wrapper; see [`vk_acquire_next_image_khr`].
         b"vkAcquireNextImageKHR" => {
+            // SAFETY: as above.
             HOST_ACQUIRE_NEXT_IMAGE.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -583,6 +602,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // NVIDIA's when it fails in the way hybrid laptops have been reported
         // to fail it -- see [`vk_get_physical_device_surface_present_modes_khr`].
         b"vkGetPhysicalDeviceSurfacePresentModesKHR" => {
+            // SAFETY: as above.
             HOST_GET_PRESENT_MODES.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -599,6 +619,7 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // `vkCreateSwapchainKHR` ever following it on Wayland, against one
         // (and 653 to `vkAcquireNextImageKHR`) on X11 in the same window.
         b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => {
+            // SAFETY: as above.
             HOST_GET_SURFACE_CAPS.store(
                 unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
                 std::sync::atomic::Ordering::Relaxed,
@@ -2312,6 +2333,8 @@ extern "C" fn vk_create_instance(
     let Some(h) = host() else {
         return VK_ERROR_INITIALIZATION_FAILED;
     };
+    // SAFETY: `create_info` is null or points to a valid `VkInstanceCreateInfo`
+    // matching the Vulkan C ABI.
     let Some(info) = (unsafe { create_info.as_ref() }) else {
         // SAFETY: `create_info` is caller-supplied; a null pointer here is the
         // caller's bug, not this shim's — hand it to the host unchanged and let
@@ -2320,11 +2343,11 @@ extern "C" fn vk_create_instance(
     };
 
     let count = info.enabled_extension_count as usize;
-    // SAFETY: `count` and `pp_enabled_extension_names` are the caller's own
-    // paired length and pointer, per the Vulkan struct contract.
     let names: &[*const c_char] = if count == 0 || info.pp_enabled_extension_names.is_null() {
         &[]
     } else {
+        // SAFETY: `count` and `pp_enabled_extension_names` are the caller's own
+        // paired length and pointer, per the Vulkan struct contract.
         unsafe { std::slice::from_raw_parts(info.pp_enabled_extension_names, count) }
     };
 
@@ -2341,13 +2364,16 @@ extern "C" fn vk_create_instance(
     let rewritten: Vec<*const c_char> = names
         .iter()
         .map(|&p| {
-            if !p.is_null() && unsafe { CStr::from_ptr(p) }.to_bytes() == b"VK_KHR_android_surface"
-            {
-                swapped = true;
-                real_name.as_ptr()
-            } else {
-                p
+            if !p.is_null() {
+                // SAFETY: `p` is non-null and each entry in `ppEnabledExtensionNames`
+                // is a NUL-terminated string per the Vulkan specification.
+                let s = unsafe { CStr::from_ptr(p) };
+                if s.to_bytes() == b"VK_KHR_android_surface" {
+                    swapped = true;
+                    return real_name.as_ptr();
+                }
             }
+            p
         })
         .collect();
 

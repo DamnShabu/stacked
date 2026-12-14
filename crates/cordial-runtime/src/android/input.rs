@@ -166,21 +166,26 @@ pub fn keysym_to_char(keysym: c_ulong) -> Option<char> {
             fn dlopen(filename: *const std::ffi::c_char, flag: std::ffi::c_int) -> *mut std::ffi::c_void;
             fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
         }
+        // SAFETY: `dlopen`/`dlsym` take literal NUL-terminated strings; `lib`
+        // and `p` are null-checked, and `xkb_keysym_to_utf32` has signature
+        // `uint32_t(uint32_t)`.
         unsafe {
-            let lib = dlopen(b"libxkbcommon.so.0\0".as_ptr() as *const std::ffi::c_char, 2);
+            let lib = dlopen(c"libxkbcommon.so.0".as_ptr(), 2);
             if lib.is_null() {
                 None
             } else {
-                let p = dlsym(lib, b"xkb_keysym_to_utf32\0".as_ptr() as *const std::ffi::c_char);
+                let p = dlsym(lib, c"xkb_keysym_to_utf32".as_ptr());
                 if p.is_null() {
                     None
                 } else {
-                    Some(std::mem::transmute(p))
+                    Some(std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32) -> u32>(p))
                 }
             }
         }
     });
     if let Some(to_utf32) = f {
+        // SAFETY: `to_utf32` was resolved from `libxkbcommon.so.0` for
+        // `xkb_keysym_to_utf32(uint32_t) -> uint32_t`, and the library handle is never closed.
         let cp = unsafe { to_utf32(k) };
         if cp != 0 {
             return char::from_u32(cp);
@@ -940,6 +945,8 @@ pub fn trace_touch() -> bool {
 }
 
 /// Deliver one AGDK key event, the `KeyEvent` synthesis both backends drive.
+// Mirrors AGDK's KeyEvent parameter list across external callers.
+#[allow(clippy::too_many_arguments)]
 pub fn deliver_key(
     handle: i64,
     down: bool,
@@ -2869,8 +2876,7 @@ pub fn trace_keys() -> bool {
 fn key_trace_line(
     path: &str,
     down: bool,
-    evdev: Option<i32>,
-    android: Option<i32>,
+    (evdev, android): (Option<i32>, Option<i32>),
     mods: i32,
     result: &str,
     held: &[i32],
@@ -2894,7 +2900,7 @@ fn emit_key_trace(path: &str, down: bool, evdev: Option<i32>, android: Option<i3
     static T0: OnceLock<std::time::Instant> = OnceLock::new();
     let t = T0.get_or_init(std::time::Instant::now).elapsed().as_millis();
     let held = KEYS_HELD.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    eprintln!("{}", key_trace_line(path, down, evdev, android, mods, result, &held, t));
+    eprintln!("{}", key_trace_line(path, down, (evdev, android), mods, result, &held, t));
 }
 
 /// A key the Wayland focus gate dropped, for `CORDIAL_TRACE_KEYS`. Public
@@ -4538,6 +4544,9 @@ mod tests {
             fn dlopen(filename: *const std::ffi::c_char, flag: std::ffi::c_int) -> *mut std::ffi::c_void;
             fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
         }
+        // SAFETY: `dlopen`/`dlsym` take literal NUL-terminated strings; `lib`
+        // and `p` are checked before use, and `xkb_keysym_to_utf32` has
+        // signature `uint32_t(uint32_t)`.
         let to_utf32: unsafe extern "C" fn(u32) -> u32 = unsafe {
             let lib = dlopen(c"libxkbcommon.so.0".as_ptr(), 2);
             if lib.is_null() {
@@ -4561,6 +4570,8 @@ mod tests {
             // not U+0000. Comparing it as `Some('\0')` is what made the first
             // version of this test fail on `0x7f` (DEL) while the function was
             // behaving correctly -- the bug was here, not in `keysym_to_char`.
+            // SAFETY: `to_utf32` was resolved from `libxkbcommon.so.0` for
+            // `xkb_keysym_to_utf32(uint32_t) -> uint32_t`, and `lib` stays open.
             let theirs = match unsafe { to_utf32(k) } {
                 0 => None,
                 cp => char::from_u32(cp),
@@ -4578,12 +4589,12 @@ mod tests {
     #[test]
     fn a_key_trace_line_names_every_field() {
         assert_eq!(
-            key_trace_line("native", true, Some(17), None, 0, "ok", &[17, 42], 1250),
+            key_trace_line("native", true, (Some(17), None), 0, "ok", &[17, 42], 1250),
             "[cordial] key path=native down=1 evdev=17 android=- mods=0x0 \
              result=ok held=[17,42] t=1250"
         );
         assert_eq!(
-            key_trace_line("agdk", false, None, Some(51), 0x1, "err:no handle", &[], 0),
+            key_trace_line("agdk", false, (None, Some(51)), 0x1, "err:no handle", &[], 0),
             "[cordial] key path=agdk down=0 evdev=- android=51 mods=0x1 \
              result=err:no handle held=[] t=0"
         );
