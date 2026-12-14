@@ -94,7 +94,11 @@ pub fn installed_version(lib_dir: &Path) -> Option<String> {
             // An empty record is a remembered "the shape was not unique here".
             // Kept, because rescanning 118 MB every launch to reach the same
             // answer is the case this exists to avoid.
-            return if cached.is_empty() { None } else { Some(cached) };
+            return if cached.is_empty() {
+                None
+            } else {
+                Some(cached)
+            };
         }
     }
     let found = version_of(&library);
@@ -191,7 +195,11 @@ pub fn scan<R: Read>(mut source: R) -> Option<String> {
             }
         };
 
-        let limit = if eof { filled } else { filled.saturating_sub(MAX_RUN + 1) };
+        let limit = if eof {
+            filled
+        } else {
+            filled.saturating_sub(MAX_RUN + 1)
+        };
         let mut pos = 0usize;
 
         while pos < limit {
@@ -211,7 +219,11 @@ pub fn scan<R: Read>(mut source: R) -> Option<String> {
                 break;
             }
             if buf[pos] == b'2' && pos + 1 < filled && buf[pos + 1] == b'.' {
-                let preceded = if pos > 0 { is_run_char(buf[pos - 1]) } else { prev_is_run_char };
+                let preceded = if pos > 0 {
+                    is_run_char(buf[pos - 1])
+                } else {
+                    prev_is_run_char
+                };
                 if !preceded {
                     let max_end = filled.min(pos + MAX_RUN + 1);
                     let mut end = pos + 2;
@@ -303,8 +315,14 @@ mod tests {
 
         // A fixture this crate wrote itself: ADR-015 forbids a Roblox byte here.
         std::fs::write(&library, b"noise 2.736.0.1408 noise").unwrap();
-        assert_eq!(super::installed_version(&dir).as_deref(), Some("2.736.0.1408"));
-        assert!(dir.join(super::VERSION_STAMP).is_file(), "the answer must be recorded");
+        assert_eq!(
+            super::installed_version(&dir).as_deref(),
+            Some("2.736.0.1408")
+        );
+        assert!(
+            dir.join(super::VERSION_STAMP).is_file(),
+            "the answer must be recorded"
+        );
 
         // The stamp is what is read now: corrupt the library and the recorded
         // answer still stands, which is what proves the scan was skipped.
@@ -333,8 +351,15 @@ mod tests {
         assert_eq!(super::installed_version(&dir), None);
 
         let recorded = std::fs::read_to_string(dir.join(super::VERSION_STAMP)).unwrap();
-        assert!(recorded.ends_with("\n\n"), "an empty version is the record: {recorded:?}");
-        assert_eq!(super::installed_version(&dir), None, "and it is answered from the stamp");
+        assert!(
+            recorded.ends_with("\n\n"),
+            "an empty version is the record: {recorded:?}"
+        );
+        assert_eq!(
+            super::installed_version(&dir),
+            None,
+            "and it is answered from the stamp"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -353,7 +378,10 @@ mod tests {
 
     #[test]
     fn the_version_literal_is_found() {
-        assert_eq!(scan(&haystack("2.734.0.917")[..]), Some("2.734.0.917".into()));
+        assert_eq!(
+            scan(&haystack("2.734.0.917")[..]),
+            Some("2.734.0.917".into())
+        );
     }
 
     #[test]
@@ -407,8 +435,16 @@ mod tests {
     #[test]
     fn nothing_at_all_is_none_rather_than_a_guess() {
         assert_eq!(scan(&b""[..]), None);
-        assert_eq!(scan(&haystack("0.734.0.917")[..]), None, "the desktop scheme is not this one");
-        assert_eq!(scan(&haystack("2.734.0")[..]), None, "three parts is not the shape");
+        assert_eq!(
+            scan(&haystack("0.734.0.917")[..]),
+            None,
+            "the desktop scheme is not this one"
+        );
+        assert_eq!(
+            scan(&haystack("2.734.0")[..]),
+            None,
+            "three parts is not the shape"
+        );
     }
 
     #[test]
@@ -479,7 +515,10 @@ mod tests {
         if parts.len() != 4 {
             return None;
         }
-        if !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())) {
+        if !parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+        {
             return None;
         }
         (parts[0] == "2").then(|| text.to_string())
@@ -522,11 +561,11 @@ mod tests {
                     (next_u64() as usize) % (buf.len() - 24)
                 };
                 let planted: &[u8] = match case % 5 {
-                    0 => b"\02.734.0.917\0",
-                    1 => b"\02.16.840.1.101.3.4.2.1\0",
+                    0 => b"\x002.734.0.917\0",
+                    1 => b"\x002.16.840.1.101.3.4.2.1\0",
                     2 => b"2.123456789012345678901\0",
                     3 => b"92.734.0.917\0",
-                    _ => b"\02.738.0.1397x",
+                    _ => b"\x002.738.0.1397x",
                 };
                 let end = (target + planted.len()).min(buf.len());
                 buf[target..end].copy_from_slice(&planted[..end - target]);
@@ -578,6 +617,9 @@ mod scan_the_real_build {
         let from_lib = super::version_of(std::path::Path::new(&lib));
         println!("apk: {from_apk:?}\nlib: {from_lib:?}");
         assert!(from_lib.is_some(), "the engine carries a version");
-        assert_ne!(from_apk, from_lib, "and reading it off the archive does not find it");
+        assert_ne!(
+            from_apk, from_lib,
+            "and reading it off the archive does not find it"
+        );
     }
 }
