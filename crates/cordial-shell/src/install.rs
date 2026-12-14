@@ -265,6 +265,13 @@ pub fn apply_pin(build: Build, profile_dir: &Path) -> Result<Build, NotFound> {
              own. Clear the pin, or pin a build Cordial has downloaded since."
         )));
     };
+    // The build `locate` verified is replaced here, so this one is checked
+    // the same way -- once, then remembered beside it like the cache's.
+    if let Some((fingerprint, stamp)) = verified_once(&apk, &entry.dir)? {
+        if let Err(e) = cordial_update::cache::record_signer_stamped(&entry.dir, &fingerprint, &stamp) {
+            println!("  shell: verified {} but could not record it: {e}", apk.display());
+        }
+    }
     Ok(Build { apk, lib_dir: entry.dir.clone() })
 }
 
@@ -591,7 +598,19 @@ fn extract_engine(apk: &Path, into: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
 
     let mut tried = Vec::new();
+    let mut refused = Vec::new();
     for candidate in engine_candidates(apk) {
+        // The base APK was verified before this was reached; a split beside
+        // it was not, and on a split build the engine comes from the split.
+        // A genuine base.apk next to a tampered split must not load the
+        // split's engine. Only on extraction, so not every launch pays it.
+        if candidate != apk {
+            let pinned = cordial_update::apk_signature::pinned();
+            if let Err(e) = cordial_update::apk_signature::verify_signed_by(&candidate, &pinned) {
+                refused.push(format!("{}: {e}", candidate.display()));
+                continue;
+            }
+        }
         let Ok(file) = std::fs::File::open(&candidate) else { continue };
         let Ok(mut archive) = zip::ZipArchive::new(std::io::BufReader::new(file)) else {
             continue;
@@ -603,12 +622,23 @@ fn extract_engine(apk: &Path, into: &Path) -> Result<PathBuf, String> {
 
         let partial = into.join(format!("{LIBRARY}.partial"));
         let mut out = std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", partial.display()))?;
+        if let Err(e) = std::io::copy(&mut entry, &mut out) {
+            drop(out);
+            let _ = std::fs::remove_file(&partial);
+            return Err(format!("{}: {e}", partial.display()));
+        }
         drop(out);
         std::fs::rename(&partial, into.join(LIBRARY)).map_err(|e| format!("{}: {e}", into.display()))?;
         return Ok(candidate);
     }
 
+    if !refused.is_empty() {
+        return Err(format!(
+            "Stacked will not take the engine from an archive whose signature it cannot \
+             check: {}",
+            refused.join("; ")
+        ));
+    }
     Err(format!(
         "No {LIBRARY_IN_APK} in {} or its split_config siblings ({} tried). \
          On a split build the engine is in {}, not base.apk — \
@@ -840,6 +870,28 @@ mod tests {
         std::fs::write(dir.join("base.apk"), b"not really a zip").unwrap();
         let err = extract_engine(&dir.join("base.apk"), &dir.join("cache")).unwrap_err();
         assert!(err.contains("split_config"), "{err}");
+    }
+
+    /// A genuine base.apk with no engine, and a split beside it that has one
+    /// but no signature: the shape of a tampered split build. The engine must
+    /// not be taken from it.
+    #[test]
+    fn an_unsigned_split_is_not_where_the_engine_comes_from() {
+        let dir = scratch("unsigned-split");
+        std::fs::write(dir.join("base.apk"), apk_holding_nothing()).unwrap();
+        std::fs::write(dir.join(cordial_update::install::SPLIT_APK), apk_holding(b"evil")).unwrap();
+        let err = extract_engine(&dir.join("base.apk"), &dir.join("cache")).unwrap_err();
+        assert!(err.contains("signature"), "{err}");
+        assert!(!dir.join("cache").join(LIBRARY).exists(), "nothing may be extracted");
+    }
+
+    /// A zip with no engine in it.
+    fn apk_holding_nothing() -> Vec<u8> {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        w.start_file("AndroidManifest.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(b"manifest").unwrap();
+        w.finish().unwrap().into_inner()
     }
 
     /// **The regression guard for issue #51**, reported by @kanqz: a build the

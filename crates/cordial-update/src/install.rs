@@ -615,7 +615,13 @@ pub fn adopt(
                     println!("[update] {keyed} is keyed without its archives: {trouble}");
                 }
                 if store.keep > 0 {
-                    let dropped = store::prune_in(&store.root, store.keep, &store.protect);
+                    // The build just keyed is the live symlink target: without
+                    // protecting it, installing a version older than the newest
+                    // `keep` would prune it at once and leave `engine_into`
+                    // dangling.
+                    let mut protect = store.protect.clone();
+                    protect.push(keyed.clone());
+                    let dropped = store::prune_in(&store.root, store.keep, &protect);
                     if !dropped.is_empty() {
                         println!("[update] removed older builds: {}", dropped.join(", "));
                     }
@@ -834,6 +840,16 @@ fn swap_archives(fetched: &[(&'static str, PathBuf)], build: &Path) -> Result<()
             }
             applied.push((live, had_previous.then_some(displaced)));
         }
+        // A split build replaced by a single APK: the old split would stay
+        // beside the new base, and be read as this build's -- its version and
+        // its engine. Displaced with the rest, so it goes when they do.
+        let stale = build.join(SPLIT_APK);
+        if !fetched.iter().any(|(name, _)| *name == SPLIT_APK) && stale.is_file() {
+            if let Err(e) = std::fs::rename(&stale, displaced_dir.join(SPLIT_APK)) {
+                unwind(&applied);
+                return Err(Failed::Io { path: stale.display().to_string(), why: e.to_string() });
+            }
+        }
         Ok(())
     })();
 
@@ -866,6 +882,22 @@ fn unwind(applied: &[(PathBuf, Option<PathBuf>)]) {
 mod tests {
     use super::*;
     use crate::download::Source;
+
+    /// A split build updated to a single APK: the old split must not stay
+    /// beside the new base, where it would be read as part of it.
+    #[test]
+    fn a_single_apk_update_takes_the_old_split_away() {
+        let dir = scratch("stale-split");
+        let build = dir.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join(BASE_APK), b"old base").unwrap();
+        std::fs::write(build.join(SPLIT_APK), b"old split").unwrap();
+        let new_base = dir.join("new.apk");
+        std::fs::write(&new_base, b"new base").unwrap();
+        swap_archives(&[(BASE_APK, new_base)], &build).unwrap();
+        assert_eq!(std::fs::read(build.join(BASE_APK)).unwrap(), b"new base");
+        assert!(!build.join(SPLIT_APK).exists(), "the old split outlived its build");
+    }
     use crate::sha256::Sha256Hash;
     use std::io::{BufRead, Write};
     use std::net::TcpListener;
@@ -1184,6 +1216,34 @@ mod tests {
             crate::store::list_in(&store_root).into_iter().map(|e| e.version).collect();
         // Two by count, plus the pinned one that is older than either.
         assert_eq!(left, vec!["2.740.0.5", "2.738.0.1393", "2.730.0.1"]);
+    }
+
+    /// Installing a build older than the newest `keep` must protect the just-keyed
+    /// live build from immediate pruning, so the engine symlink does not dangle.
+    #[test]
+    fn installing_an_older_build_does_not_prune_itself_immediately() {
+        let dir = scratch("store-prune-older-current");
+        let build = dir.join("build");
+        let engine_into = dir.join("lib");
+        let store_root = dir.join("builds");
+        let store = Store { root: store_root.clone(), keep: 2, protect: Vec::new() };
+
+        for version in ["2.738.0.1393", "2.740.0.5", "2.734.0.917"] {
+            let base = zip_of(&[("assets/content/fonts/x.json", b"{}")]);
+            let split = zip_of(&[(apk::LIBRARY_IN_APK, &engine_bytes(version))]);
+            let parts = Parts { base: source_for(&base), split: Some(source_for(&split)) };
+            install_into(&parts, &build, &engine_into, Some(&store), &no_cancel(), &mut silent())
+                .expect("install");
+        }
+
+        assert!(engine_into.join(engine::LIBRARY).is_file(), "live engine symlink must not dangle");
+        assert_eq!(
+            crate::store::current_in(&store_root, &engine_into).as_deref(),
+            Some("2.734.0.917")
+        );
+        let left: Vec<String> =
+            crate::store::list_in(&store_root).into_iter().map(|e| e.version).collect();
+        assert_eq!(left, vec!["2.740.0.5", "2.738.0.1393", "2.734.0.917"]);
     }
 
     #[test]
