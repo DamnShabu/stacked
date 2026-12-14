@@ -506,23 +506,6 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             );
             vk_create_image as *const () as *mut c_void
         }
-        // Counted for `RBXCRASH: OutOfMemoryGraphics`; see `vram.rs`.
-        b"vkAllocateMemory" => {
-            // SAFETY: as above.
-            super::vram::HOST_ALLOCATE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            super::vram::vk_allocate_memory as *const () as *mut c_void
-        }
-        b"vkFreeMemory" => {
-            // SAFETY: as above.
-            super::vram::HOST_FREE.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            super::vram::vk_free_memory as *const () as *mut c_void
-        }
         // Counted, not altered. A Vulkan session leaves every GLES counter at
         // zero, so without this the graphics report cannot tell "Vulkan is
         // presenting frames" from "nothing is drawing at all".
@@ -624,10 +607,22 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         }
         // Every other name — `vkCreateDevice`, every `vkCmd*`, everything a real
         // `VkInstance` answers for once one exists — is exactly what the host
-        // loader would give a native Linux Vulkan app. Forwarding unconditionally
-        // is correct because `instance`, once created, is a real host
-        // `VkInstance`: see `vk_create_instance`.
-        _ => unsafe { (h.get_instance_proc_addr)(instance, name) },
+        // loader would give a native Linux Vulkan app (apart from `vram`'s
+        // allocation/requirements hooks, peeled off here and in
+        // `vk_get_device_proc_addr`). Forwarding unconditionally is correct
+        // because `instance`, once created, is a real host `VkInstance`: see
+        // `vk_create_instance`.
+        _ => {
+            if let Some(hook) = super::vram::interpose(bytes, || {
+                // SAFETY: `h.get_instance_proc_addr` is the host loader's real
+                // `vkGetInstanceProcAddr`, and `name` is NUL-terminated.
+                unsafe { (h.get_instance_proc_addr)(instance, name) }
+            }) {
+                return hook;
+            }
+            // SAFETY: as above.
+            unsafe { (h.get_instance_proc_addr)(instance, name) }
+        }
     }
 }
 
@@ -645,7 +640,8 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
     let host: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void =
         unsafe { std::mem::transmute(f) };
     // SAFETY: Vulkan's contract is a NUL-terminated name.
-    match unsafe { CStr::from_ptr(name) }.to_bytes() {
+    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    match bytes {
         b"vkQueuePresentKHR" => {
             HOST_QUEUE_PRESENT.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
             vk_queue_present_khr as *const () as *mut c_void
@@ -669,15 +665,7 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
             HOST_CREATE_IMAGE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
             vk_create_image as *const () as *mut c_void
         }
-        b"vkAllocateMemory" => {
-            super::vram::HOST_ALLOCATE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            super::vram::vk_allocate_memory as *const () as *mut c_void
-        }
-        b"vkFreeMemory" => {
-            super::vram::HOST_FREE.store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
-            super::vram::vk_free_memory as *const () as *mut c_void
-        }
-        _ => host(device, name),
+        _ => super::vram::interpose(bytes, || host(device, name)).unwrap_or_else(|| host(device, name)),
     }
 }
 
