@@ -164,6 +164,16 @@ pub fn start() {
             return;
         }
     };
+    // Owner-only: it drives clicks and keys into the game, and the umask
+    // (or a CORDIAL_DEV_CONTROL_SOCKET in a shared directory) decides
+    // otherwise who else may connect.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            println!("  devctl: could not make {} private ({e}); continuing without it", path.display());
+            return;
+        }
+    }
     println!("  devctl: listening on {}", path.display());
     std::thread::Builder::new()
         .name("cordial-devctl".into())

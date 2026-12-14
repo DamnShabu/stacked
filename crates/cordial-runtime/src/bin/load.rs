@@ -1139,7 +1139,11 @@ fn wire_refresh_rate(lib: linker::Library) {
                     // SAFETY: `current_native` is a native resolved via a symbol lookup against the loaded libroblox.so, which is never unloaded.
                     match unsafe { linker::game_activity::pass_current_refresh_rate(current_native, hz) } {
                         Ok(()) => println!("  refresh: nativePassCurrentDisplayRefreshRate {hz}"),
-                        Err(e) => println!("  refresh: nativePassCurrentDisplayRefreshRate failed: {e}"),
+                        Err(e) => {
+                            println!("  refresh: nativePassCurrentDisplayRefreshRate failed: {e}");
+                            // Not remembered as told: the next hotplug retries.
+                            return;
+                        }
                     }
                 }
             }
@@ -1766,6 +1770,14 @@ fn main() -> ExitCode {
     // those get asked from a support thread rather than from a terminal somebody
     // is willing to re-run with a trace variable set.
     cordial_runtime::graphics::report();
+
+    // Read by `build_user_agent` on the C++ side, which has no other route to
+    // it. Set here, before the first thread starts below: setenv while another
+    // thread reads the environment (GLib, D-Bus, gamemode) is a data race in
+    // glibc. `opt.lib_dir` is final once `parse()` returns.
+    if let Some(v) = engine_version(&opt.lib_dir).filter(|v| !v.is_empty()) {
+        std::env::set_var("CORDIAL_ENGINE_VERSION", &v);
+    }
 
     // Start asking Vulkan what it can drive, so that GTK's renderer can be
     // chosen before the window exists. Concurrent with the load below, and
@@ -3005,11 +3017,8 @@ fn main() -> ExitCode {
                                         let assets_now = asset_folder(&opt.apk);
                                         let engine_ver = engine_version(&opt.lib_dir)
                                             .unwrap_or_default();
-                                        // Read by `build_user_agent` on the C++
-                                        // side, which has no other route to it.
-                                        if !engine_ver.is_empty() {
-                                            std::env::set_var("CORDIAL_ENGINE_VERSION", &engine_ver);
-                                        }
+                                        // CORDIAL_ENGINE_VERSION was set before
+                                        // any thread started; see main's top.
                                         if engine_ver.is_empty() {
                                             println!("  engine version not readable from libroblox.so; not setting one");
                                         } else {

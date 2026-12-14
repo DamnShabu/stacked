@@ -890,8 +890,8 @@ fn fps_cap_layer() -> Layer {
 /// `CordialDeviceProfile` into something `native/init_params.cpp` can see.
 /// The C++ side is a separately-compiled translation unit with no live call
 /// into this module; the one existing bridge for a comparable case —
-/// `CORDIAL_ENGINE_VERSION`, set with `std::env::set_var` right before the
-/// init-params call — lives in `crates/cordial-runtime/src/bin/load.rs`,
+/// `CORDIAL_ENGINE_VERSION`, set with `std::env::set_var` at the top of
+/// `main`, before any thread starts — lives in `crates/cordial-runtime/src/bin/load.rs`,
 /// which this change does not touch. So today `device_profile` is reachable
 /// from a `flags.json` entry and from tests, but the only thing that actually
 /// reaches the engine is the environment variable [`DEVICE_PROFILE_ENV`]
