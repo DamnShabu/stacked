@@ -1139,10 +1139,13 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             let now = super::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
             let secs = heartbeat_at.elapsed().as_secs_f64();
             let drawn = now.saturating_sub(heartbeat_presents);
-            println!(
-                "{}",
-                health_line(drawn, secs, now, super::frame_pacing::summary().as_deref())
-            );
+            let paced = pacing_note(super::hidden::is_hidden(), bg_cap.0, super::hidden::current_cap());
+            let pacing = super::frame_pacing::summary();
+            let pacing = match (pacing, paced) {
+                (Some(p), Some(c)) => Some(format!("{p}; {c}")),
+                (p, c) => p.or(c),
+            };
+            println!("{}", health_line(drawn, secs, now, pacing.as_deref()));
             println!("[cordial] {}", super::vram::summary());
             flush_stdout();
             heartbeat_at = std::time::Instant::now();
@@ -2103,6 +2106,21 @@ fn health_line(drawn: u64, secs: f64, total: u64, pacing: Option<&str>) -> Strin
     )
 }
 
+/// Which of Cordial's own caps is holding presents back, for the health line.
+///
+/// The transition is logged once, as `background pacing: unfocused, 30 fps`,
+/// and a log that starts after it -- or a user's excerpt of one -- shows a
+/// steady 30 with nothing to say whether that is the launcher's unfocused cap
+/// working or the frame-rate target failing. Both were read from the same
+/// excerpt. `None` when nothing of ours is pacing.
+fn pacing_note(hidden: bool, background: Option<&str>, fps: u64) -> Option<String> {
+    if fps == 0 {
+        return None;
+    }
+    let why = if hidden { "hidden" } else { background? };
+    Some(format!("capped by cordial: {why}, {fps} fps"))
+}
+
 /// How long after a join the memory trim runs: past the burst of loading.
 const TRIM_AFTER_JOIN: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -2177,6 +2195,20 @@ mod tests {
             health_line(0, 30.0, 0, None),
             "[cordial] health: 0 presents in 30s (0.0/s), 0 total -- nothing was drawn"
         );
+    }
+
+    #[test]
+    fn the_health_line_names_a_cap_of_ours_and_only_then() {
+        assert_eq!(pacing_note(false, None, 0), None);
+        assert_eq!(
+            pacing_note(false, Some("unfocused"), 30).as_deref(),
+            Some("capped by cordial: unfocused, 30 fps")
+        );
+        assert_eq!(
+            pacing_note(true, Some("minimized"), 1).as_deref(),
+            Some("capped by cordial: hidden, 1 fps")
+        );
+        assert_eq!(pacing_note(true, None, 10).as_deref(), Some("capped by cordial: hidden, 10 fps"));
     }
 
     #[test]

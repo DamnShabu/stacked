@@ -248,13 +248,28 @@ int cordial_cookies_get_for_domain(void* fn, const char* class_name, const char*
         return -1;
     }
     try {
-        auto cls = env->GetClass(class_name);
-        auto arg = std::make_shared<cordial::String>(std::string(domain ? domain : ""));
-        jstring r = reinterpret_cast<Call>(fn)(env->GetJNIEnv(),
-                                               (jobject)cordial::to_jni(env, cls),
-                                               (jstring)cordial::to_jni(env, arg));
-        const auto* s = reinterpret_cast<cordial::String*>(r);
-        const std::string value = s ? static_cast<const std::string&>(*s) : std::string();
+        // In a local frame of its own, popped once the value is copied out.
+        // This runs on the looper thread every time the jar is flushed, and
+        // `cordial::to_jni` parks every object it touches in the current local
+        // frame, which on that thread is never popped: the class, the domain
+        // and the returned jar -- a copy of the session -- were kept for the
+        // life of the process, several of them per flush. Same pattern as
+        // `cordial_game_activity_touch_event`.
+        JNIEnv* jni = env->GetJNIEnv();
+        jni->PushLocalFrame(8);
+        std::string value;
+        try {
+            auto cls = env->GetClass(class_name);
+            auto arg = std::make_shared<cordial::String>(std::string(domain ? domain : ""));
+            jstring r = reinterpret_cast<Call>(fn)(jni, (jobject)cordial::to_jni(env, cls),
+                                                   (jstring)cordial::to_jni(env, arg));
+            const auto* s = reinterpret_cast<cordial::String*>(r);
+            value = s ? static_cast<const std::string&>(*s) : std::string();
+        } catch (...) {
+            jni->PopLocalFrame(nullptr);
+            throw;
+        }
+        jni->PopLocalFrame(nullptr);
         if (needed) {
             *needed = value.size();
         }
