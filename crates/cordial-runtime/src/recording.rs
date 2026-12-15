@@ -359,7 +359,7 @@ pub struct Stamp {
     pub second: u32,
 }
 
-fn now_local() -> Stamp {
+pub(crate) fn now_local() -> Stamp {
     // SAFETY: `localtime_r` fills the caller's `tm` completely and is the
     // reentrant form, so nothing static is shared with other threads.
     unsafe {

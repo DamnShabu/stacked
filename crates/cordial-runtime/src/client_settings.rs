@@ -799,12 +799,14 @@ pub fn remember_native(native: *mut std::ffi::c_void) {
 /// document of overrides alone would then take Roblox's own values with it. A second call mid-run is the
 /// mechanism measured to work in [`apply_overrides`]'s three-arm experiment.
 ///
-/// Off its own thread because [`load`] may fetch over HTTP, and this is called
-/// from the main thread's pump. Skipped when no `DF*` override is in force,
+/// Since ADR-066 this normally runs once: after the first re-send the
+/// engine's settings host is refused (see [`keep_settings`]).
+///
+/// The document is loaded off the pump because [`load`] may fetch over HTTP,
+/// and handed to the engine back on the pump by [`pump_pending`]. Skipped when no `DF*` override is in force,
 /// since then there is nothing the reloader took away.
 pub fn reassert_after_reload() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BUSY: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
 
     let native = SETTINGS_NATIVE.load(Ordering::Acquire);
     if native == 0 {
@@ -819,13 +821,26 @@ pub fn reassert_after_reload() {
         println!("  flags: engine reloaded its settings; CORDIAL_REASSERT_FLAGS=0, leaving them");
         return;
     }
+    if REFUSING.swap(false, Ordering::AcqRel) {
+        // The reload got through: a connection the engine kept open, or a
+        // resolver that is not the bionic one. Stop refusing and go back to
+        // handing the document back after every reload.
+        // SAFETY: stores one atomic in netdb_compat.cpp.
+        unsafe { cordial_netdb_refuse_settings_host(0) };
+        REFUSAL_FAILED.store(true, Ordering::Release);
+        println!(
+            "  flags: the engine reloaded its settings despite the refusal; \
+             handing them back after every reload instead"
+        );
+    }
     let resolved = crate::flags::resolve(crate::flags::collect());
     if !resolved.keys().any(|k| k.starts_with("DF") && is_roblox_flag(k)) {
         return;
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
+    if REDELIVERY_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    let seen = std::time::Instant::now();
     std::thread::spawn(move || {
         // Not straight away. Sent as soon as the line appeared, the document
         // reached the engine 50 ms after the fetch finished and still lost to
@@ -833,26 +848,122 @@ pub fn reassert_after_reload() {
         // uncapped idle rate after the 120 s reload and back to 5 after the
         // 240 s one, both re-sends answering 0. The reloader evidently applies
         // what it fetched a little after saying it finished.
-        std::thread::sleep(Duration::from_secs(5));
-        if let Some(settings) = load(None) {
-            // SAFETY: `native` is the address of `nativeInitClientSettings`,
-            // resolved against the loaded libroblox.so, which is never unloaded.
-            match unsafe {
-                cordial_linker_sys::game_activity::init_client_settings(
-                    native as *mut std::ffi::c_void,
-                    &settings,
-                    "",
-                    "",
-                )
-            } {
-                Ok(code) => println!(
-                    "  flags: engine reloaded its settings; overrides handed back -> {code}"
-                ),
-                Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
+        //
+        // Fifteen seconds rather than the five this was. Two clients segfaulted
+        // near a re-send after a dozen clean ones each, one inside the call and
+        // one within 30 s of it answering 0. If the reloader is now and then
+        // still applying its own document five seconds on, under a busy game,
+        // two writers change the same flags at once; this widens the margin
+        // threefold. `INFERRED`: there is no backtrace, and nothing in the
+        // engine's log says when its apply has finished.
+        std::thread::sleep(RESEND_SETTLE);
+        match load(None) {
+            Some(settings) => {
+                *PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((native, settings, seen));
             }
+            None => REDELIVERY_BUSY.store(false, Ordering::Release),
         }
-        BUSY.store(false, Ordering::Release);
     });
+}
+
+extern "C" {
+    fn cordial_netdb_refuse_settings_host(on: std::ffi::c_int);
+}
+
+/// Whether the engine's settings host is being refused; see [`keep_settings`].
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set when a reload arrived while [`REFUSING`], so it is not tried again.
+static REFUSAL_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// After the first re-send, stop the engine fetching its settings again, so
+/// that one re-send is the session's last.
+///
+/// Handing the document back after every two-minute reload was followed by
+/// two segfaults, each near a re-send, after a dozen clean ones each. Doing it
+/// once and then refusing the settings host's lookup keeps the overrides for
+/// the session without a second writer every two minutes. If a reload still
+/// arrives, [`reassert_after_reload`] stops refusing and returns to re-sending.
+/// `CORDIAL_KEEP_FLAGS=0` turns this off. See ADR-066.
+fn keep_settings() {
+    use std::sync::atomic::Ordering;
+    if std::env::var("CORDIAL_KEEP_FLAGS").is_ok_and(|v| v == "0")
+        || REFUSAL_FAILED.load(Ordering::Acquire)
+    {
+        return;
+    }
+    // SAFETY: stores one atomic in netdb_compat.cpp.
+    unsafe { cordial_netdb_refuse_settings_host(1) };
+    REFUSING.store(true, Ordering::Release);
+    println!("  flags: keeping these settings for the session; the engine's next reload is refused");
+}
+
+/// How long after the engine's reload line the document goes back.
+const RESEND_SETTLE: Duration = Duration::from_secs(15);
+
+/// A settings document waiting to be handed back to the engine, with the
+/// native to hand it to. Filled off-thread by [`reassert_after_reload`],
+/// emptied on the pump by [`pump_pending`].
+static PENDING_REDELIVERY: std::sync::Mutex<Option<(usize, String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// Set while a re-delivery is between the reload line and [`pump_pending`], so
+/// a second reload inside the five seconds does not queue a second document.
+static REDELIVERY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hand a document queued by [`reassert_after_reload`] to the engine.
+///
+/// **Must be called on the thread that delivered the settings at launch**,
+/// which is the one that runs [`crate::android::looper::pump`]. This used to
+/// be called from the short-lived thread that loaded the document, and a
+/// client crashed with a segmentation fault between `7 override(s) applied`
+/// and the `handed back` line that would have followed it, about seven
+/// minutes after rejoining a game. Real Android only ever calls
+/// `nativeInitClientSettings` from its UI thread, and that thread is the pump
+/// here. A fresh thread instead had to be attached to the VM first -- an
+/// insert into jnivm's per-thread `JNIEnv` table while the engine's own
+/// threads look themselves up in it -- and then swapped the engine's settings
+/// from outside every thread the engine itself coordinates. That the race
+/// was the crash is `INFERRED` from where the log stops; it was not
+/// reproduced, and one-in-many is the rate it would be expected to bite at.
+pub fn pump_pending() {
+    use std::sync::atomic::Ordering;
+    let Some((native, settings, seen)) = PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()).take()
+    else {
+        return;
+    };
+    // SAFETY: `native` is the address of `nativeInitClientSettings`, resolved
+    // against the loaded libroblox.so, which is never unloaded, and this runs
+    // on the thread that delivered the settings at launch.
+    match unsafe {
+        cordial_linker_sys::game_activity::init_client_settings(
+            native as *mut std::ffi::c_void,
+            &settings,
+            "",
+            "",
+        )
+    } {
+        // The wall-clock time and the gap since the reload line, because the
+        // launcher stamps a crash with the time of day and nothing else here
+        // does: two segfaults have landed near a re-send, one inside it and
+        // one within the 30 s after, and only a time on both lines says how
+        // near the next one is.
+        Ok(code) => {
+            let t = crate::recording::now_local();
+            println!(
+                "  flags: engine reloaded its settings; overrides handed back -> {code} \
+                 at {:02}:{:02}:{:02}, {} ms after the reload line",
+                t.hour,
+                t.minute,
+                t.second,
+                seen.elapsed().as_millis()
+            );
+        }
+        Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
+    }
+    keep_settings();
+    REDELIVERY_BUSY.store(false, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -873,6 +984,38 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn the_settings_host_is_refused_only_when_asked_and_nothing_else_is() {
+        extern "C" {
+            fn cordial_getaddrinfo(
+                node: *const std::ffi::c_char,
+                service: *const std::ffi::c_char,
+                hints: *const std::ffi::c_void,
+                res: *mut *mut std::ffi::c_void,
+            ) -> std::ffi::c_int;
+            fn cordial_freeaddrinfo(p: *mut std::ffi::c_void);
+        }
+        let lookup = |host: &std::ffi::CStr| {
+            let mut res = std::ptr::null_mut();
+            // SAFETY: valid C strings, null hints, and the list is freed with
+            // the shim's own free.
+            let rc = unsafe { cordial_getaddrinfo(host.as_ptr(), std::ptr::null(), std::ptr::null(), &mut res) };
+            if !res.is_null() {
+                // SAFETY: `res` came from `cordial_getaddrinfo` just above.
+                unsafe { cordial_freeaddrinfo(res) };
+            }
+            rc
+        };
+        // SAFETY: stores one atomic.
+        unsafe { cordial_netdb_refuse_settings_host(1) };
+        let refused = lookup(c"ClientSettingsCDN.roblox.com");
+        let other = lookup(c"localhost");
+        // SAFETY: stores one atomic.
+        unsafe { cordial_netdb_refuse_settings_host(0) };
+        assert_eq!(refused, 2, "bionic EAI_AGAIN");
+        assert_eq!(other, 0, "only the settings host is refused");
+    }
 
     fn map(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
