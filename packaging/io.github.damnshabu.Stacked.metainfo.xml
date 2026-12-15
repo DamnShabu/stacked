@@ -124,6 +124,17 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.4" date="2026-12-15">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.4</url>
+      <description>
+        <p>
+          Flag overrides kept for the whole session instead of being handed back
+          after every two-minute settings reload, the likely cause of a rare
+          mid-game crash; cookie saves off the main loop; exact background
+          frame caps.
+        </p>
+      </description>
+    </release>
     <release version="0.26.3" date="2026-12-14">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.3</url>
       <description>
