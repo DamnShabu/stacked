@@ -124,6 +124,16 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.4" date="2026-12-15">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.4</url>
+      <description>
+        <p>
+          Background frame caps hold exactly, a hidden window follows the
+          launcher's minimised cap, and the signed-in session is no longer
+          rewritten to the keyring every 30 seconds.
+        </p>
+      </description>
+    </release>
     <release version="0.26.3" date="2026-12-14">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.3</url>
       <description>
