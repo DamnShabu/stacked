@@ -16,6 +16,7 @@ The first reload after launch is answered with one re-send, as before. After it,
 
 - **A refusal, not an address.** Nothing impersonates Roblox's server and no response is altered; the engine's fetch fails by name, the same failure an offline machine gives it. No engine code is touched (ADR-001): the engine's imported `getaddrinfo` already resolves to Cordial's shim, which exists because bionic and glibc disagree about `struct addrinfo`.
 - **Self-checking.** If a reload line arrives while the refusal is armed (a connection the engine kept open, or a resolver that is not the bionic one), the refusal is dropped and the client returns to re-sending after every reload, and says so.
+- **Alternate reload line.** On channel `zfixedupdateinputtest0020control` (2.749.0.1427), the reloader logs `[FLog::DynamicFastVariableReloader] Skipping flag cache write` instead of `finished flag fetch`, so `game_log::parse_line` treats both as `Event::FlagsReloaded`.
 - **The cost.** Roblox's mid-session flag changes, including any it pushes to switch a feature off, do not reach a running client after the first two minutes; they arrive at the next launch, as `FFlag*` changes already do. Anything else the engine fetches from that host mid-session fails too.
 - **`CORDIAL_KEEP_FLAGS=0`** turns it off and keeps the re-send after every reload.
 

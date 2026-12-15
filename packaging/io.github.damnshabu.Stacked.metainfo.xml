@@ -128,10 +128,9 @@
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.4</url>
       <description>
         <p>
-          Flag overrides kept for the whole session instead of being handed back
-          after every two-minute settings reload, the likely cause of a rare
-          mid-game crash; cookie saves off the main loop; exact background
-          frame caps.
+          The frame-rate target no longer falls back to 60 fps two minutes into
+          a session; the settings reload is answered once and then refused.
+          Exact background frame-rate caps, and cookie-jar fixes.
         </p>
       </description>
     </release>
