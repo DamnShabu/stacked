@@ -124,6 +124,15 @@
       GTK launcher and Settings window included. Stacked's own releases go on
       top; 0.21.0 is the first.
     -->
+    <release version="0.26.6" date="2026-12-15">
+      <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.6</url>
+      <description>
+        <p>
+          Security maintenance: dependencies with RustSec advisories updated,
+          zbus 6, and hardened package-repository publishing.
+        </p>
+      </description>
+    </release>
     <release version="0.26.5" date="2026-12-15">
       <url type="details">https://github.com/DamnShabu/stacked/releases/tag/v0.26.5</url>
       <description>
