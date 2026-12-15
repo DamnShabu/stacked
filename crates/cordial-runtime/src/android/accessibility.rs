@@ -85,10 +85,8 @@ use std::time::Duration;
 
 use cordial_linker_sys::accessibility as ffi;
 
-use zbus::blocking::connection::Builder as ConnectionBuilder;
-use zbus::blocking::Connection;
-use zbus::interface;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::connection::Builder as ConnectionBuilder;
+use zbus::{Connection, OwnedObjectPath, block_on, interface};
 
 /// `AtspiRole` ordinals this bridge uses, read directly from
 /// `/usr/include/at-spi-2.0/atspi/atspi-constants.h` (`AtspiRole`) rather
@@ -625,20 +623,25 @@ pub fn start() {
 }
 
 fn a11y_bus_address() -> Result<String, String> {
-    let session = Connection::session().map_err(|e| format!("no session bus: {e}"))?;
-    let reply = session
-        .call_method(
-            Some("org.a11y.Bus"),
-            "/org/a11y/bus",
-            Some("org.a11y.Bus"),
-            "GetAddress",
-            &(),
-        )
-        .map_err(|e| format!("org.a11y.Bus.GetAddress failed: {e}"))?;
-    reply
-        .body()
-        .deserialize::<String>()
-        .map_err(|e| format!("GetAddress reply had an unexpected shape: {e}"))
+    block_on(async {
+        let session = Connection::session()
+            .await
+            .map_err(|e| format!("no session bus: {e}"))?;
+        let reply = session
+            .call_method(
+                Some("org.a11y.Bus"),
+                "/org/a11y/bus",
+                Some("org.a11y.Bus"),
+                "GetAddress",
+                &(),
+            )
+            .await
+            .map_err(|e| format!("org.a11y.Bus.GetAddress failed: {e}"))?;
+        reply
+            .body()
+            .deserialize::<String>()
+            .map_err(|e| format!("GetAddress reply had an unexpected shape: {e}"))
+    })
 }
 
 fn run() {
@@ -662,67 +665,73 @@ fn run() {
 
 fn connect() -> Result<(Connection, ChildIds), String> {
     let address = a11y_bus_address()?;
-    let conn = ConnectionBuilder::address(address.as_str())
-        .map_err(|e| format!("bad AT-SPI bus address {address:?}: {e}"))?
-        .build()
-        .map_err(|e| format!("could not connect to the AT-SPI bus: {e}"))?;
+    block_on(async {
+        let conn = ConnectionBuilder::address(address.as_str())
+            .build()
+            .await
+            .map_err(|e| format!("could not connect to the AT-SPI bus ({address:?}): {e}"))?;
 
-    let bus_name = conn
-        .unique_name()
-        .map(|n| n.to_string())
-        .ok_or_else(|| "the AT-SPI connection has no unique name".to_string())?;
+        let bus_name = conn
+            .unique_name()
+            .map(|n| n.to_string())
+            .ok_or_else(|| "the AT-SPI connection has no unique name".to_string())?;
 
-    let children: ChildIds = Arc::new(Mutex::new(Vec::new()));
-    conn.object_server()
-        .at(
-            ROOT_PATH,
-            RootAccessible { bus_name: bus_name.clone(), children: children.clone() },
-        )
-        .map_err(|e| format!("could not register the root Accessible object: {e}"))?;
-    conn.object_server()
-        .at(ROOT_PATH, RootApplication { id: Mutex::new(-1) })
-        .map_err(|e| format!("could not register the root Application object: {e}"))?;
+        let children: ChildIds = Arc::new(Mutex::new(Vec::new()));
+        conn.object_server()
+            .at(
+                ROOT_PATH,
+                RootAccessible { bus_name: bus_name.clone(), children: children.clone() },
+            )
+            .await
+            .map_err(|e| format!("could not register the root Accessible object: {e}"))?;
+        conn.object_server()
+            .at(ROOT_PATH, RootApplication { id: Mutex::new(-1) })
+            .await
+            .map_err(|e| format!("could not register the root Application object: {e}"))?;
 
-    // Announce presence to the desktop's own accessible tree. Real toolkits
-    // call this once at startup (confirmed by reading GTK4's registration
-    // path indirectly — every live GTK4 application probed while writing
-    // this had exactly this Application+Accessible root shape); without it
-    // Cordial's objects exist and answer correctly to a direct D-Bus call,
-    // but nothing tells Orca or `busctl --user tree
-    // org.a11y.atspi.Registry` that Cordial exists at all.
-    //
-    // `Embed`'s signature is `Embed(in (so) plug, out (so) socket)` — *one*
-    // struct-typed argument, verified by `gdbus introspect` against the
-    // live registry while writing this (see the file header comment). The
-    // first attempt here sent `&(bus_name, ROOT_PATH)` directly, which
-    // zbus/zvariant encodes as *two* top-level arguments of signature `ss`
-    // — the message body a method taking `(so)` never expected — and the
-    // registry's own daemon did not reply at all rather than erroring
-    // cleanly (`NoReply: Remote peer disconnected`), confirmed live before
-    // this fix. Wrapping in an extra one-element tuple makes the struct
-    // itself the sole argument, matching `(so)`; `OwnedObjectPath` rather
-    // than a bare `&str` for the path half makes the encoded member type
-    // `o` rather than `s`, which the same introspection output requires.
-    let root_path = OwnedObjectPath::try_from(ROOT_PATH).expect("a fixed valid path");
-    let embed_result = conn.call_method(
-        Some("org.a11y.atspi.Registry"),
-        "/org/a11y/atspi/accessible/root",
-        Some("org.a11y.atspi.Socket"),
-        "Embed",
-        &((bus_name.as_str(), root_path),),
-    );
-    match embed_result {
-        Ok(_) => {}
-        Err(e) => {
-            // Non-fatal: the objects are still reachable directly, which is
-            // enough to test the bridge itself (see the accompanying
-            // report's verification section) even if the desktop's own
-            // tree does not list Cordial as an application.
-            eprintln!("[accessibility] Registry.Embed failed (objects are still reachable directly): {e}");
+        // Announce presence to the desktop's own accessible tree. Real toolkits
+        // call this once at startup (confirmed by reading GTK4's registration
+        // path indirectly — every live GTK4 application probed while writing
+        // this had exactly this Application+Accessible root shape); without it
+        // Cordial's objects exist and answer correctly to a direct D-Bus call,
+        // but nothing tells Orca or `busctl --user tree
+        // org.a11y.atspi.Registry` that Cordial exists at all.
+        //
+        // `Embed`'s signature is `Embed(in (so) plug, out (so) socket)` — *one*
+        // struct-typed argument, verified by `gdbus introspect` against the
+        // live registry while writing this (see the file header comment). The
+        // first attempt here sent `&(bus_name, ROOT_PATH)` directly, which
+        // zbus/zvariant encodes as *two* top-level arguments of signature `ss`
+        // — the message body a method taking `(so)` never expected — and the
+        // registry's own daemon did not reply at all rather than erroring
+        // cleanly (`NoReply: Remote peer disconnected`), confirmed live before
+        // this fix. Wrapping in an extra one-element tuple makes the struct
+        // itself the sole argument, matching `(so)`; `OwnedObjectPath` rather
+        // than a bare `&str` for the path half makes the encoded member type
+        // `o` rather than `s`, which the same introspection output requires.
+        let root_path = OwnedObjectPath::try_from(ROOT_PATH).expect("a fixed valid path");
+        let embed_result = conn
+            .call_method(
+                Some("org.a11y.atspi.Registry"),
+                "/org/a11y/atspi/accessible/root",
+                Some("org.a11y.atspi.Socket"),
+                "Embed",
+                &((bus_name.as_str(), root_path),),
+            )
+            .await;
+        match embed_result {
+            Ok(_) => {}
+            Err(e) => {
+                // Non-fatal: the objects are still reachable directly, which is
+                // enough to test the bridge itself (see the accompanying
+                // report's verification section) even if the desktop's own
+                // tree does not list Cordial as an application.
+                eprintln!("[accessibility] Registry.Embed failed (objects are still reachable directly): {e}");
+            }
         }
-    }
 
-    Ok((conn, children))
+        Ok((conn, children))
+    })
 }
 
 /// One entry the poll loop currently has registered, so it can tell "still
@@ -756,63 +765,65 @@ fn poll_loop(conn: Connection, children: ChildIds) {
             let nodes = ffi::snapshot();
             let mut seen = std::collections::HashSet::new();
 
-            for n in &nodes {
-                seen.insert(n.id);
-                let sig = node_signature(n);
-                let changed = match known.get(&n.id) {
-                    Some(existing) => existing.generation_signature != sig,
-                    None => true,
-                };
-                if !changed {
-                    continue;
+            block_on(async {
+                for n in &nodes {
+                    seen.insert(n.id);
+                    let sig = node_signature(n);
+                    let changed = match known.get(&n.id) {
+                        Some(existing) => existing.generation_signature != sig,
+                        None => true,
+                    };
+                    if !changed {
+                        continue;
+                    }
+                    let path = node_path(n.id);
+                    // Idempotent: `remove` on an object that was never
+                    // registered simply returns `Ok(false)`, which is fine on a
+                    // node's first appearance.
+                    let _ = conn.object_server().remove::<NodeAccessible, _>(&path).await;
+                    let _ = conn.object_server().remove::<NodeComponent, _>(&path).await;
+                    let _ = conn.object_server().remove::<NodeAction, _>(&path).await;
+
+                    let password = n.state & ffi::state_bit::PASSWORD != 0;
+                    let role = guess_role(&n.class_name, password);
+                    let name = if !n.text.is_empty() { n.text.clone() } else { n.content_description.clone() };
+                    let description =
+                        if n.text.is_empty() { String::new() } else { n.content_description.clone() };
+
+                    let bus_name = conn.unique_name().map(|u| u.to_string()).unwrap_or_default();
+                    if let Err(e) = conn.object_server().at(
+                        &path,
+                        NodeAccessible { bus_name, name, description, role, state: n.state },
+                    ).await {
+                        eprintln!("[accessibility] could not register node {}: {e}", n.id);
+                        continue;
+                    }
+                    let _ = conn.object_server().at(
+                        &path,
+                        NodeComponent { left: n.left, top: n.top, right: n.right, bottom: n.bottom },
+                    ).await;
+                    let actions = n
+                        .actions
+                        .iter()
+                        .map(|&id| (action_name(id).to_string(), String::new(), String::new()))
+                        .collect();
+                    let _ = conn.object_server().at(&path, NodeAction { actions }).await;
+
+                    known.insert(n.id, Registered { generation_signature: sig });
                 }
-                let path = node_path(n.id);
-                // Idempotent: `remove` on an object that was never
-                // registered simply returns `Ok(false)`, which is fine on a
-                // node's first appearance.
-                let _ = conn.object_server().remove::<NodeAccessible, _>(&path);
-                let _ = conn.object_server().remove::<NodeComponent, _>(&path);
-                let _ = conn.object_server().remove::<NodeAction, _>(&path);
 
-                let password = n.state & ffi::state_bit::PASSWORD != 0;
-                let role = guess_role(&n.class_name, password);
-                let name = if !n.text.is_empty() { n.text.clone() } else { n.content_description.clone() };
-                let description =
-                    if n.text.is_empty() { String::new() } else { n.content_description.clone() };
-
-                let bus_name = conn.unique_name().map(|u| u.to_string()).unwrap_or_default();
-                if let Err(e) = conn.object_server().at(
-                    &path,
-                    NodeAccessible { bus_name, name, description, role, state: n.state },
-                ) {
-                    eprintln!("[accessibility] could not register node {}: {e}", n.id);
-                    continue;
+                // Anything previously known but not in this snapshot was
+                // recycled — matches `AccessibilityNodeInfo.recycle()` clearing
+                // the C++-side registry entry.
+                let gone: Vec<u32> = known.keys().copied().filter(|id| !seen.contains(id)).collect();
+                for id in gone {
+                    let path = node_path(id);
+                    let _ = conn.object_server().remove::<NodeAccessible, _>(&path).await;
+                    let _ = conn.object_server().remove::<NodeComponent, _>(&path).await;
+                    let _ = conn.object_server().remove::<NodeAction, _>(&path).await;
+                    known.remove(&id);
                 }
-                let _ = conn.object_server().at(
-                    &path,
-                    NodeComponent { left: n.left, top: n.top, right: n.right, bottom: n.bottom },
-                );
-                let actions = n
-                    .actions
-                    .iter()
-                    .map(|&id| (action_name(id).to_string(), String::new(), String::new()))
-                    .collect();
-                let _ = conn.object_server().at(&path, NodeAction { actions });
-
-                known.insert(n.id, Registered { generation_signature: sig });
-            }
-
-            // Anything previously known but not in this snapshot was
-            // recycled — matches `AccessibilityNodeInfo.recycle()` clearing
-            // the C++-side registry entry.
-            let gone: Vec<u32> = known.keys().copied().filter(|id| !seen.contains(id)).collect();
-            for id in gone {
-                let path = node_path(id);
-                let _ = conn.object_server().remove::<NodeAccessible, _>(&path);
-                let _ = conn.object_server().remove::<NodeComponent, _>(&path);
-                let _ = conn.object_server().remove::<NodeAction, _>(&path);
-                known.remove(&id);
-            }
+            });
 
             *children.lock().expect("not poisoned") = nodes.iter().map(|n| n.id).collect();
         }
@@ -897,26 +908,25 @@ mod tests {
         // A second, independent connection stands in for "some other
         // process" — the same arm's-length check `notify.rs` makes by going
         // through the real portal rather than asserting on its own request.
-        let client = Connection::session()
-            .and_then(|_| {
-                let address = a11y_bus_address().expect("checked reachable above");
-                ConnectionBuilder::address(address.as_str())
-                    .expect("a fresh Builder from the same address string")
-                    .build()
-            })
-            .expect("a second connection to the same bus should also succeed");
+        let address = a11y_bus_address().expect("checked reachable above");
+        let toolkit: zbus::OwnedVariant = block_on(async {
+            let client = ConnectionBuilder::address(address.as_str())
+                .build()
+                .await
+                .expect("a second connection to the same bus should also succeed");
 
-        let reply = client
-            .call_method(
-                Some(bus_name.as_str()),
-                ROOT_PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &("org.a11y.atspi.Application", "ToolkitName"),
-            )
-            .expect("the root Application object should answer a property read");
-        let toolkit: zbus::zvariant::OwnedValue =
-            reply.body().deserialize().expect("a Get reply is a single variant");
+            let reply = client
+                .call_method(
+                    Some(bus_name.as_str()),
+                    ROOT_PATH,
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &("org.a11y.atspi.Application", "ToolkitName"),
+                )
+                .await
+                .expect("the root Application object should answer a property read");
+            reply.body().deserialize().expect("a Get reply is a single variant")
+        });
         let toolkit: String = toolkit.try_into().expect("ToolkitName is a string");
         assert_eq!(toolkit, "Cordial");
     }

@@ -149,27 +149,31 @@ const OBJECT: &str = "/org/freedesktop/NetworkManager";
 /// same way. What the string is for is the log line: "no system bus" and
 /// "NetworkManager is not running" are different machines to fix.
 pub fn query() -> Result<Metered, String> {
-    let connection = zbus::blocking::Connection::system()
-        .map_err(|e| format!("no system bus, so {SERVICE} could not be asked: {e}"))?;
-    let reply = connection
-        .call_method(
-            Some(SERVICE),
-            OBJECT,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(SERVICE, "Metered"),
-        )
-        .map_err(|e| format!("{SERVICE} did not answer Get(Metered): {e}"))?;
-    // The body has to outlive the `Value` borrowed out of it, which is why this
-    // is two bindings rather than a chain.
-    let body = reply.body();
-    let value: zbus::zvariant::Value = body
-        .deserialize()
-        .map_err(|e| format!("{SERVICE} answered Get(Metered) with something unreadable: {e}"))?;
-    match u32::try_from(&value) {
-        Ok(n) => Ok(Metered::from_nm(n)),
-        Err(e) => Err(format!("{SERVICE} answered Get(Metered) with {value:?}, not a u32: {e}")),
-    }
+    zbus::block_on(async {
+        let connection = zbus::Connection::system()
+            .await
+            .map_err(|e| format!("no system bus, so {SERVICE} could not be asked: {e}"))?;
+        let reply = connection
+            .call_method(
+                Some(SERVICE),
+                OBJECT,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(SERVICE, "Metered"),
+            )
+            .await
+            .map_err(|e| format!("{SERVICE} did not answer Get(Metered): {e}"))?;
+        // The body has to outlive the `Variant` borrowed out of it, which is why this
+        // is two bindings rather than a chain.
+        let body = reply.body();
+        let value: zbus::Variant<'_> = body
+            .deserialize()
+            .map_err(|e| format!("{SERVICE} answered Get(Metered) with something unreadable: {e}"))?;
+        match u32::try_from(&value) {
+            Ok(n) => Ok(Metered::from_nm(n)),
+            Err(e) => Err(format!("{SERVICE} answered Get(Metered) with {value:?}, not a u32: {e}")),
+        }
+    })
 }
 
 /// What to act on: NetworkManager's answer, or metered.

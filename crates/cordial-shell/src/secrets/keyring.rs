@@ -4,8 +4,7 @@ use std::sync::mpsc::{sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant, block_on};
 
 use super::{
     CALL_TIMEOUT, CONTENT_TYPE, ENCODED_PREFIX, IFACE_COLLECTION, IFACE_ITEM, IFACE_SERVICE,
@@ -171,37 +170,44 @@ struct Keyring {
 
 impl Keyring {
     fn connect() -> Result<Keyring, String> {
-        let conn = Connection::session().map_err(|_| "there is no session bus".to_string())?;
-        let service = Proxy::new_owned(conn.clone(), SERVICE, SERVICE_PATH, IFACE_SERVICE)
-            .map_err(|e| format!("the secret service could not be addressed ({e})"))?;
+        block_on(async {
+            let conn = Connection::session()
+                .await
+                .map_err(|_| "there is no session bus".to_string())?;
+            let service = Proxy::new_owned(conn.clone(), SERVICE, SERVICE_PATH, IFACE_SERVICE)
+                .await
+                .map_err(|e| format!("the secret service could not be addressed ({e})"))?;
 
-        // `plain` rather than the DH-negotiated transport. The negotiated one
-        // encrypts the body between two processes that already share a unix
-        // socket in the user's own runtime directory, and anything positioned
-        // to read that socket is positioned to ask the daemon for the item
-        // itself. Encrypting a hop that is not the exposure would be
-        // obfuscation dressed as protection, which this project has a rule
-        // about.
-        let (_output, session): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
-            .map_err(|_| "there is no secret service on the session bus".to_string())?;
+            // `plain` rather than the DH-negotiated transport. The negotiated one
+            // encrypts the body between two processes that already share a unix
+            // socket in the user's own runtime directory, and anything positioned
+            // to read that socket is positioned to ask the daemon for the item
+            // itself. Encrypting a hop that is not the exposure would be
+            // obfuscation dressed as protection, which this project has a rule
+            // about.
+            let (_output, session): (OwnedVariant, OwnedObjectPath) = service
+                .call("OpenSession", &("plain", Variant::from("")))
+                .await
+                .map_err(|_| "there is no secret service on the session bus".to_string())?;
 
-        let collection: OwnedObjectPath = service
-            .call("ReadAlias", &("default",))
-            .map_err(|e| format!("the secret service has no default collection ({e})"))?;
-        if collection.as_str() == "/" {
-            return Err("the secret service has no default collection".to_string());
-        }
+            let collection: OwnedObjectPath = service
+                .call("ReadAlias", &("default",))
+                .await
+                .map_err(|e| format!("the secret service has no default collection ({e})"))?;
+            if collection.as_str() == "/" {
+                return Err("the secret service has no default collection".to_string());
+            }
 
-        Ok(Keyring {
-            conn,
-            service,
-            session,
-            collection,
+            Ok(Keyring {
+                conn,
+                service,
+                session,
+                collection,
+            })
         })
     }
 
-    fn proxy(
+    async fn proxy(
         &self,
         path: &OwnedObjectPath,
         interface: &'static str,
@@ -212,6 +218,7 @@ impl Keyring {
             path.clone().into_inner(),
             interface,
         )
+        .await
         .map_err(|e| format!("{path} could not be addressed ({e})"))
     }
 
@@ -223,9 +230,9 @@ impl Keyring {
     /// it was never typed — so this is the common answer on those machines, and
     /// treating it as an error to propagate would be treating the ordinary case
     /// as a fault.
-    fn open(&self) -> Result<(), String> {
-        let collection = self.proxy(&self.collection, IFACE_COLLECTION)?;
-        match collection.get_property::<bool>("Locked") {
+    async fn open(&self) -> Result<(), String> {
+        let collection = self.proxy(&self.collection, IFACE_COLLECTION).await?;
+        match collection.get_property::<bool>("Locked").await {
             Ok(false) => Ok(()),
             Ok(true) => Err(
                 "the desktop keyring is locked, and unlocking it is not something a game \
@@ -239,26 +246,33 @@ impl Keyring {
     }
 
     fn handle(&self, request: Ask) -> Answer {
-        self.open()?;
-        match request {
-            Ask::Usable => Ok(None),
-            Ask::Read(attrs) => self.read(&attrs),
-            Ask::Write { attrs, label, body } => self.write(&attrs, &label, body).map(|()| None),
-            Ask::Remove(attrs) => self.remove(&attrs).map(|()| None),
-        }
+        block_on(async {
+            self.open().await?;
+            match request {
+                Ask::Usable => Ok(None),
+                Ask::Read(attrs) => self.read(&attrs).await,
+                Ask::Write { attrs, label, body } => {
+                    self.write(&attrs, &label, body).await.map(|()| None)
+                }
+                Ask::Remove(attrs) => self.remove(&attrs).await.map(|()| None),
+            }
+        })
     }
 
-    fn read(&self, attrs: &HashMap<String, String>) -> Answer {
+    async fn read(&self, attrs: &HashMap<String, String>) -> Answer {
         let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
             .service
             .call("SearchItems", &(attrs,))
+            .await
             .map_err(|e| format!("the keyring could not be searched ({e})"))?;
         let Some(item) = unlocked.into_iter().next() else {
             return Ok(None);
         };
         let (_session, _parameters, value, _content): (OwnedObjectPath, Vec<u8>, Vec<u8>, String) =
-            self.proxy(&item, IFACE_ITEM)?
+            self.proxy(&item, IFACE_ITEM)
+                .await?
                 .call("GetSecret", &(&self.session,))
+                .await
                 .map_err(|e| format!("the stored session could not be read ({e})"))?;
         // The bytes are dropped rather than carried into the error: an error
         // string is the one place a value reliably reaches a log.
@@ -267,17 +281,17 @@ impl Keyring {
             .map_err(|_| "the stored session is not text".to_string())
     }
 
-    fn write(
+    async fn write(
         &self,
         attrs: &HashMap<String, String>,
         label: &str,
         body: String,
     ) -> Result<(), String> {
-        let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
-        properties.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
+        let mut properties: HashMap<&str, Variant<'_>> = HashMap::new();
+        properties.insert("org.freedesktop.Secret.Item.Label", Variant::from(label));
         properties.insert(
             "org.freedesktop.Secret.Item.Attributes",
-            Value::from(attrs.clone()),
+            Variant::from(attrs.clone()),
         );
         let secret = (
             self.session.clone(),
@@ -289,8 +303,10 @@ impl Keyring {
         // second save for the same profile and store must update one item
         // rather than accumulate a row per launch in the user's keyring.
         let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) = self
-            .proxy(&self.collection, IFACE_COLLECTION)?
+            .proxy(&self.collection, IFACE_COLLECTION)
+            .await?
             .call("CreateItem", &(properties, secret, true))
+            .await
             .map_err(|e| format!("the session could not be stored ({e})"))?;
         if prompt.as_str() != "/" {
             return Err("storing the session would have needed a prompt".to_string());
@@ -298,15 +314,18 @@ impl Keyring {
         Ok(())
     }
 
-    fn remove(&self, attrs: &HashMap<String, String>) -> Result<(), String> {
+    async fn remove(&self, attrs: &HashMap<String, String>) -> Result<(), String> {
         let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
             .service
             .call("SearchItems", &(attrs,))
+            .await
             .map_err(|e| format!("the keyring could not be searched ({e})"))?;
         for item in unlocked {
             let _prompt: OwnedObjectPath = self
-                .proxy(&item, IFACE_ITEM)?
+                .proxy(&item, IFACE_ITEM)
+                .await?
                 .call("Delete", &())
+                .await
                 .map_err(|e| format!("a stored session could not be removed ({e})"))?;
         }
         Ok(())

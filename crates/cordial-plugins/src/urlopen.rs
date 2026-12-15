@@ -10,9 +10,8 @@
 //! parsing). `http` and `https` only, per the doc comment on
 //! `Capability::UrlOpen`.
 
-use zbus::blocking::Connection;
-use zbus::zvariant::Value;
 use std::collections::HashMap;
+use zbus::{Connection, Variant, block_on};
 
 /// Check the scheme without pulling in a full URL-parsing dependency for one
 /// prefix check. Deliberately case-insensitive and deliberately strict about
@@ -32,20 +31,25 @@ fn validate_scheme(raw: &str) -> Result<(), String> {
 /// be reachable.
 pub fn open(raw: &str) -> Result<(), String> {
     validate_scheme(raw)?;
-    let conn = Connection::session().map_err(|e| format!("could not reach the session bus: {e}"))?;
-    let options: HashMap<&str, Value> = HashMap::new();
-    // The first argument is a portal "parent window" handle; Cordial has no
-    // portal-aware window identifier to offer here, and the portal accepts
-    // an empty one and opens without trying to be modal to a parent.
-    conn.call_method(
-        Some("org.freedesktop.portal.Desktop"),
-        "/org/freedesktop/portal/desktop",
-        Some("org.freedesktop.portal.OpenURI"),
-        "OpenURI",
-        &("", raw, options),
-    )
-    .map_err(|e| format!("the OpenURI portal refused the call: {e}"))?;
-    Ok(())
+    block_on(async {
+        let conn = Connection::session()
+            .await
+            .map_err(|e| format!("could not reach the session bus: {e}"))?;
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
+        // The first argument is a portal "parent window" handle; Cordial has no
+        // portal-aware window identifier to offer here, and the portal accepts
+        // an empty one and opens without trying to be modal to a parent.
+        conn.call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.OpenURI"),
+            "OpenURI",
+            &("", raw, options),
+        )
+        .await
+        .map_err(|e| format!("the OpenURI portal refused the call: {e}"))?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

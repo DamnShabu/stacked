@@ -71,7 +71,7 @@ cordial-linker-sys = { path = "../cordial-linker-sys" }
 cordial-update = { path = "../cordial-update" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-zbus = { version = "5.18.0", features = ["blocking"] }
+zbus = "6.6.0"
 ureq = "3.3.0"
 percent-encoding = "2"
 # `v4_12`, and that number is measured rather than chosen. The pin said

@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 # `kill(2)` on a process group for `Plugin::kill`, safely -- see ADR-036.
-# Already in the tree at this version via async-io/zbus, so this is a direct
+# Already in the tree at this version via zbus, so this is a direct
 # user of a crate that is present rather than a second copy.
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 minisign-verify = "0.2.5"
@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
-zbus = { version = "5.18.0", features = ["blocking"] }
+zbus = "6.6.0"
 zstd = "0.13"
 
 [dev-dependencies]

@@ -5349,7 +5349,7 @@ mod gamemode {
     /// teardown, and opening a bus connection is the wrong thing to be doing at
     /// the point where the engine's own destructors are already known to be
     /// unsafe to run.
-    static CONNECTION: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
+    static CONNECTION: OnceLock<Option<zbus::Connection>> = OnceLock::new();
 
     /// Whether [`register`] actually got a yes, so [`unregister`] does not send
     /// an `UnregisterGame` for a registration that never happened.
@@ -5362,8 +5362,10 @@ mod gamemode {
         )
     }
 
-    fn connection() -> Option<&'static zbus::blocking::Connection> {
-        CONNECTION.get_or_init(|| zbus::blocking::Connection::session().ok()).as_ref()
+    fn connection() -> Option<&'static zbus::Connection> {
+        CONNECTION
+            .get_or_init(|| zbus::block_on(zbus::Connection::session()).ok())
+            .as_ref()
     }
 
     /// `RegisterGame`/`UnregisterGame` both answer `0` for success and a
@@ -5374,10 +5376,13 @@ mod gamemode {
     fn call(method: &str) -> Result<i32, String> {
         let conn = connection().ok_or_else(|| "no session bus".to_string())?;
         let pid = std::process::id() as i32;
-        let reply = conn
-            .call_method(Some(SERVICE), OBJECT, Some(SERVICE), method, &(pid,))
-            .map_err(|e| e.to_string())?;
-        reply.body().deserialize::<i32>().map_err(|e| e.to_string())
+        zbus::block_on(async {
+            let reply = conn
+                .call_method(Some(SERVICE), OBJECT, Some(SERVICE), method, &(pid,))
+                .await
+                .map_err(|e| e.to_string())?;
+            reply.body().deserialize::<i32>().map_err(|e| e.to_string())
+        })
     }
 
     pub fn register() {
@@ -5468,8 +5473,7 @@ mod local_storage_secrets {
     use std::time::Duration;
 
     use cordial_runtime::secrets::{self, Store};
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant, block_on};
 
     const SERVICE: &str = "org.freedesktop.secrets";
     const SERVICE_PATH: &str = "/org/freedesktop/secrets";
@@ -5526,15 +5530,20 @@ mod local_storage_secrets {
         })
     }
 
-    fn session() -> Result<(Connection, Proxy<'static>, OwnedObjectPath, OwnedObjectPath), String> {
-        let conn = Connection::session().map_err(|_| "there is no session bus".to_string())?;
+    async fn session() -> Result<(Connection, Proxy<'static>, OwnedObjectPath, OwnedObjectPath), String> {
+        let conn = Connection::session()
+            .await
+            .map_err(|_| "there is no session bus".to_string())?;
         let service = Proxy::new_owned(conn.clone(), SERVICE, SERVICE_PATH, IFACE_SERVICE)
+            .await
             .map_err(|e| format!("the secret service could not be addressed ({e})"))?;
-        let (_output, open_session): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
+        let (_output, open_session): (OwnedVariant, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Variant::from("")))
+            .await
             .map_err(|_| "there is no secret service on the session bus".to_string())?;
         let collection: OwnedObjectPath = service
             .call("ReadAlias", &("default",))
+            .await
             .map_err(|e| format!("the secret service has no default collection ({e})"))?;
         if collection.as_str() == "/" {
             return Err("the secret service has no default collection".to_string());
@@ -5542,31 +5551,37 @@ mod local_storage_secrets {
         Ok((conn, service, open_session, collection))
     }
 
-    fn proxy(conn: &Connection, path: &OwnedObjectPath, iface: &'static str) -> Result<Proxy<'static>, String> {
+    async fn proxy(conn: &Connection, path: &OwnedObjectPath, iface: &'static str) -> Result<Proxy<'static>, String> {
         Proxy::new_owned(conn.clone(), SERVICE, path.clone().into_inner(), iface)
+            .await
             .map_err(|e| format!("{path} could not be addressed ({e})"))
     }
 
     fn keyring_read(request_attrs: HashMap<String, String>) -> Result<Option<String>, String> {
         with_timeout(move || {
-            let (conn, service, item_session, _collection) = session()?;
-            let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
-                .call("SearchItems", &(request_attrs,))
-                .map_err(|e| format!("the keyring could not be searched ({e})"))?;
-            let Some(item) = unlocked.into_iter().next() else {
-                return Ok(None);
-            };
-            let (_session, _parameters, value, _content): (
-                OwnedObjectPath,
-                Vec<u8>,
-                Vec<u8>,
-                String,
-            ) = proxy(&conn, &item, IFACE_ITEM)?
-                .call("GetSecret", &(&item_session,))
-                .map_err(|e| format!("the stored value could not be read ({e})"))?;
-            String::from_utf8(value)
-                .map(Some)
-                .map_err(|_| "the stored value is not text".to_string())
+            block_on(async move {
+                let (conn, service, item_session, _collection) = session().await?;
+                let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
+                    .call("SearchItems", &(request_attrs,))
+                    .await
+                    .map_err(|e| format!("the keyring could not be searched ({e})"))?;
+                let Some(item) = unlocked.into_iter().next() else {
+                    return Ok(None);
+                };
+                let (_session, _parameters, value, _content): (
+                    OwnedObjectPath,
+                    Vec<u8>,
+                    Vec<u8>,
+                    String,
+                ) = proxy(&conn, &item, IFACE_ITEM)
+                    .await?
+                    .call("GetSecret", &(&item_session,))
+                    .await
+                    .map_err(|e| format!("the stored value could not be read ({e})"))?;
+                String::from_utf8(value)
+                    .map(Some)
+                    .map_err(|_| "the stored value is not text".to_string())
+            })
         })
     }
 
@@ -5576,37 +5591,46 @@ mod local_storage_secrets {
         body: String,
     ) -> Result<(), String> {
         with_timeout(move || {
-            let (conn, _service, item_session, collection) = session()?;
-            let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
-            properties.insert("org.freedesktop.Secret.Item.Label", Value::from(label.as_str()));
-            properties.insert(
-                "org.freedesktop.Secret.Item.Attributes",
-                Value::from(request_attrs),
-            );
-            let secret = (item_session, Vec::<u8>::new(), body.into_bytes(), CONTENT_TYPE);
-            let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                proxy(&conn, &collection, "org.freedesktop.Secret.Collection")?
-                    .call("CreateItem", &(properties, secret, true))
-                    .map_err(|e| format!("the value could not be stored ({e})"))?;
-            if prompt.as_str() != "/" {
-                return Err("storing the value would have needed a prompt".to_string());
-            }
-            Ok(())
+            block_on(async move {
+                let (conn, _service, item_session, collection) = session().await?;
+                let mut properties: HashMap<&str, Variant<'_>> = HashMap::new();
+                properties.insert("org.freedesktop.Secret.Item.Label", Variant::from(label.as_str()));
+                properties.insert(
+                    "org.freedesktop.Secret.Item.Attributes",
+                    Variant::from(request_attrs),
+                );
+                let secret = (item_session, Vec::<u8>::new(), body.into_bytes(), CONTENT_TYPE);
+                let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) =
+                    proxy(&conn, &collection, "org.freedesktop.Secret.Collection")
+                        .await?
+                        .call("CreateItem", &(properties, secret, true))
+                        .await
+                        .map_err(|e| format!("the value could not be stored ({e})"))?;
+                if prompt.as_str() != "/" {
+                    return Err("storing the value would have needed a prompt".to_string());
+                }
+                Ok(())
+            })
         })
     }
 
     fn keyring_remove(request_attrs: HashMap<String, String>) -> Result<(), String> {
         with_timeout(move || {
-            let (conn, service, _item_session, _collection) = session()?;
-            let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
-                .call("SearchItems", &(request_attrs,))
-                .map_err(|e| format!("the keyring could not be searched ({e})"))?;
-            for item in unlocked {
-                let _prompt: OwnedObjectPath = proxy(&conn, &item, IFACE_ITEM)?
-                    .call("Delete", &())
-                    .map_err(|e| format!("a stored value could not be removed ({e})"))?;
-            }
-            Ok(())
+            block_on(async move {
+                let (conn, service, _item_session, _collection) = session().await?;
+                let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
+                    .call("SearchItems", &(request_attrs,))
+                    .await
+                    .map_err(|e| format!("the keyring could not be searched ({e})"))?;
+                for item in unlocked {
+                    let _prompt: OwnedObjectPath = proxy(&conn, &item, IFACE_ITEM)
+                        .await?
+                        .call("Delete", &())
+                        .await
+                        .map_err(|e| format!("a stored value could not be removed ({e})"))?;
+                }
+                Ok(())
+            })
         })
     }
 
