@@ -12,7 +12,7 @@ Two Headcount clients segfaulted near a re-send, each after a dozen clean ones: 
 
 ## Decision
 
-The first reload after launch is answered with one re-send, as before. After it, the engine's lookup of `clientsettingscdn.roblox.com` through Cordial's bionic `getaddrinfo` (`native/netdb_compat.cpp`) is refused with `EAI_AGAIN`, so later reloads fail to fetch and the engine keeps what it has. The overrides then last the session with one mid-game write instead of thirty an hour.
+The engine's lookup of `clientsettingscdn.roblox.com` through Cordial's bionic `getaddrinfo` (`native/netdb_compat.cpp`) is refused with `EAI_AGAIN` starting 60 s after launch delivery, before `DynamicFastVariableReloader`'s first fetch at 120 s, so even the first reload fails to fetch and the overrides are never dropped. Launch-time fetches of that host are done by 60 s. The one re-send remains only as the fallback path if a reload still gets through while the refusal is armed.
 
 - **A refusal, not an address.** Nothing impersonates Roblox's server and no response is altered; the engine's fetch fails by name, the same failure an offline machine gives it. No engine code is touched (ADR-001): the engine's imported `getaddrinfo` already resolves to Cordial's shim, which exists because bionic and glibc disagree about `struct addrinfo`.
 - **Self-checking.** If a reload line arrives while the refusal is armed (a connection the engine kept open, or a resolver that is not the bionic one), the refusal is dropped and the client returns to re-sending after every reload, and says so.

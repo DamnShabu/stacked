@@ -773,11 +773,24 @@ static SETTINGS_NATIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// minute is a replay, the real first one arriving at 120 s.
 static DELIVERED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// How long after launch delivery to arm the settings-host refusal.
+/// The reloader's first fetch is at 120 s; launch-time fetches of that host are done by then.
+const PREARM_AFTER: Duration = Duration::from_secs(60);
+
 /// Remember the native that took the settings at launch, for
-/// [`reassert_after_reload`].
+/// [`reassert_after_reload`], and arm the settings-host refusal before the
+/// first reload when any `DF*` Roblox override is in force.
 pub fn remember_native(native: *mut std::ffi::c_void) {
-    let _ = DELIVERED_AT.set(std::time::Instant::now());
     SETTINGS_NATIVE.store(native as usize, std::sync::atomic::Ordering::Release);
+    if DELIVERED_AT.set(std::time::Instant::now()).is_ok() {
+        let resolved = crate::flags::resolve(crate::flags::collect());
+        if resolved.keys().any(|k| k.starts_with("DF") && is_roblox_flag(k)) {
+            std::thread::spawn(|| {
+                std::thread::sleep(PREARM_AFTER);
+                keep_settings();
+            });
+        }
+    }
 }
 
 /// Hand the engine Cordial's settings document again, because its
@@ -877,25 +890,25 @@ static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Set when a reload arrived while [`REFUSING`], so it is not tried again.
 static REFUSAL_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// After the first re-send, stop the engine fetching its settings again, so
-/// that one re-send is the session's last.
+/// Refuse the engine's settings host so its two-minute reload cannot replace
+/// the settings Cordial delivered.
 ///
-/// Handing the document back after every two-minute reload was followed by
-/// two segfaults, each near a re-send, after a dozen clean ones each. Doing it
-/// once and then refusing the settings host's lookup keeps the overrides for
-/// the session without a second writer every two minutes. If a reload still
-/// arrives, [`reassert_after_reload`] stops refusing and returns to re-sending.
+/// Armed 60 s after launch delivery (and after a fallback re-send), before the
+/// first reload at 120 s. Handing the document back after every two-minute
+/// reload was followed by two segfaults, each near a re-send, after a dozen
+/// clean ones each. If a reload still arrives while armed,
+/// [`reassert_after_reload`] stops refusing and returns to re-sending.
 /// `CORDIAL_KEEP_FLAGS=0` turns this off. See ADR-066.
 fn keep_settings() {
     use std::sync::atomic::Ordering;
     if std::env::var("CORDIAL_KEEP_FLAGS").is_ok_and(|v| v == "0")
         || REFUSAL_FAILED.load(Ordering::Acquire)
+        || REFUSING.swap(true, Ordering::AcqRel)
     {
         return;
     }
     // SAFETY: stores one atomic in netdb_compat.cpp.
     unsafe { cordial_netdb_refuse_settings_host(1) };
-    REFUSING.store(true, Ordering::Release);
     println!("  flags: keeping these settings for the session; the engine's next reload is refused");
 }
 
@@ -1149,5 +1162,10 @@ mod tests {
             Source::Nothing(why) => assert!(why.contains("/nonexistent/cordial-cs-test-path.json")),
             _ => panic!("expected Source::Nothing, got a different source"),
         }
+    }
+
+    #[test]
+    fn prearm_delay_precedes_first_reload() {
+        assert!(PREARM_AFTER < Duration::from_secs(120));
     }
 }
