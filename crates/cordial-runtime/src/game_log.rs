@@ -103,7 +103,10 @@ pub fn parse_line(line: &str) -> Option<Event> {
     if line.contains(crate::bloxstrap_rpc::MARKER) {
         return Some(Event::Rpc(line.to_owned()));
     }
-    if line.contains("[FLog::DynamicFastVariableReloader] DynamicFastVariableReloader finished flag fetch") {
+    // Channel zfixedupdateinputtest0020control (2.749.0.1427) logs "Skipping flag cache write" instead of "finished flag fetch".
+    if line.contains("[FLog::DynamicFastVariableReloader] DynamicFastVariableReloader finished flag fetch")
+        || line.contains("[FLog::DynamicFastVariableReloader] Skipping flag cache write")
+    {
         return Some(Event::FlagsReloaded);
     }
     if line.contains("[FLog::SingleSurfaceApp] leaveUGCGameInternal") {
@@ -651,6 +654,17 @@ mod tests {
              [FLog::DynamicFastVariableReloader] DynamicFastVariableReloader finished flag fetch. \
              Tombstone status: valid";
         assert_eq!(parse_line(line), Some(Event::FlagsReloaded));
+    }
+
+    /// Verbatim from a Stacked session on channel zfixedupdateinputtest0020control (2.749.0.1427).
+    #[test]
+    fn the_engines_skipped_cache_reload_is_recognised_once() {
+        let cache_line = "2026-12-15T09:36:12.534Z,120.534836,b77fe6c0,6,Info \
+             [FLog::DynamicFastVariableReloader] Skipping flag cache write: server channel differs from current session channel, preserving prefetched cache";
+        let tombstone_line = "2026-12-15T09:36:12.535Z,120.535080,b77fe6c0,6,Info \
+             [FLog::DynamicFastVariableReloader] Skipping tombstone write: server channel differs from current session channel, preserving prefetched cache";
+        assert_eq!(parse_line(cache_line), Some(Event::FlagsReloaded));
+        assert_eq!(parse_line(tombstone_line), None);
     }
 
     #[test]
