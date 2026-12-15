@@ -833,7 +833,15 @@ pub fn reassert_after_reload() {
         // uncapped idle rate after the 120 s reload and back to 5 after the
         // 240 s one, both re-sends answering 0. The reloader evidently applies
         // what it fetched a little after saying it finished.
-        std::thread::sleep(Duration::from_secs(5));
+        //
+        // Fifteen seconds rather than the five this was. Two clients segfaulted
+        // near a re-send after a dozen clean ones each, one inside the call and
+        // one within 30 s of it answering 0. If the reloader is now and then
+        // still applying its own document five seconds on, under a busy game,
+        // two writers change the same flags at once; this widens the margin
+        // threefold. `INFERRED`: there is no backtrace, and nothing in the
+        // engine's log says when its apply has finished.
+        std::thread::sleep(RESEND_SETTLE);
         match load(None) {
             Some(settings) => {
                 *PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -843,6 +851,9 @@ pub fn reassert_after_reload() {
         }
     });
 }
+
+/// How long after the engine's reload line the document goes back.
+const RESEND_SETTLE: Duration = Duration::from_secs(15);
 
 /// A settings document waiting to be handed back to the engine, with the
 /// native to hand it to. Filled off-thread by [`reassert_after_reload`],
