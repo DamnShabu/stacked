@@ -825,6 +825,7 @@ pub fn reassert_after_reload() {
     if REDELIVERY_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    let seen = std::time::Instant::now();
     std::thread::spawn(move || {
         // Not straight away. Sent as soon as the line appeared, the document
         // reached the engine 50 ms after the fetch finished and still lost to
@@ -836,7 +837,7 @@ pub fn reassert_after_reload() {
         match load(None) {
             Some(settings) => {
                 *PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some((native, settings));
+                    Some((native, settings, seen));
             }
             None => REDELIVERY_BUSY.store(false, Ordering::Release),
         }
@@ -846,7 +847,8 @@ pub fn reassert_after_reload() {
 /// A settings document waiting to be handed back to the engine, with the
 /// native to hand it to. Filled off-thread by [`reassert_after_reload`],
 /// emptied on the pump by [`pump_pending`].
-static PENDING_REDELIVERY: std::sync::Mutex<Option<(usize, String)>> = std::sync::Mutex::new(None);
+static PENDING_REDELIVERY: std::sync::Mutex<Option<(usize, String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
 
 /// Set while a re-delivery is between the reload line and [`pump_pending`], so
 /// a second reload inside the five seconds does not queue a second document.
@@ -869,7 +871,7 @@ static REDELIVERY_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// reproduced, and one-in-many is the rate it would be expected to bite at.
 pub fn pump_pending() {
     use std::sync::atomic::Ordering;
-    let Some((native, settings)) = PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()).take()
+    let Some((native, settings, seen)) = PENDING_REDELIVERY.lock().unwrap_or_else(|e| e.into_inner()).take()
     else {
         return;
     };
@@ -884,7 +886,22 @@ pub fn pump_pending() {
             "",
         )
     } {
-        Ok(code) => println!("  flags: engine reloaded its settings; overrides handed back -> {code}"),
+        // The wall-clock time and the gap since the reload line, because the
+        // launcher stamps a crash with the time of day and nothing else here
+        // does: two segfaults have landed near a re-send, one inside it and
+        // one within the 30 s after, and only a time on both lines says how
+        // near the next one is.
+        Ok(code) => {
+            let t = crate::recording::now_local();
+            println!(
+                "  flags: engine reloaded its settings; overrides handed back -> {code} \
+                 at {:02}:{:02}:{:02}, {} ms after the reload line",
+                t.hour,
+                t.minute,
+                t.second,
+                seen.elapsed().as_millis()
+            );
+        }
         Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
     }
     REDELIVERY_BUSY.store(false, Ordering::Release);
