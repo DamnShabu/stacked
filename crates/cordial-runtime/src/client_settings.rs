@@ -799,6 +799,9 @@ pub fn remember_native(native: *mut std::ffi::c_void) {
 /// document of overrides alone would then take Roblox's own values with it. A second call mid-run is the
 /// mechanism measured to work in [`apply_overrides`]'s three-arm experiment.
 ///
+/// Since ADR-066 this normally runs once: after the first re-send the
+/// engine's settings host is refused (see [`keep_settings`]).
+///
 /// The document is loaded off the pump because [`load`] may fetch over HTTP,
 /// and handed to the engine back on the pump by [`pump_pending`]. Skipped when no `DF*` override is in force,
 /// since then there is nothing the reloader took away.
@@ -817,6 +820,18 @@ pub fn reassert_after_reload() {
     if std::env::var("CORDIAL_REASSERT_FLAGS").is_ok_and(|v| v == "0") {
         println!("  flags: engine reloaded its settings; CORDIAL_REASSERT_FLAGS=0, leaving them");
         return;
+    }
+    if REFUSING.swap(false, Ordering::AcqRel) {
+        // The reload got through: a connection the engine kept open, or a
+        // resolver that is not the bionic one. Stop refusing and go back to
+        // handing the document back after every reload.
+        // SAFETY: stores one atomic in netdb_compat.cpp.
+        unsafe { cordial_netdb_refuse_settings_host(0) };
+        REFUSAL_FAILED.store(true, Ordering::Release);
+        println!(
+            "  flags: the engine reloaded its settings despite the refusal; \
+             handing them back after every reload instead"
+        );
     }
     let resolved = crate::flags::resolve(crate::flags::collect());
     if !resolved.keys().any(|k| k.starts_with("DF") && is_roblox_flag(k)) {
@@ -850,6 +865,38 @@ pub fn reassert_after_reload() {
             None => REDELIVERY_BUSY.store(false, Ordering::Release),
         }
     });
+}
+
+extern "C" {
+    fn cordial_netdb_refuse_settings_host(on: std::ffi::c_int);
+}
+
+/// Whether the engine's settings host is being refused; see [`keep_settings`].
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set when a reload arrived while [`REFUSING`], so it is not tried again.
+static REFUSAL_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// After the first re-send, stop the engine fetching its settings again, so
+/// that one re-send is the session's last.
+///
+/// Handing the document back after every two-minute reload was followed by
+/// two segfaults, each near a re-send, after a dozen clean ones each. Doing it
+/// once and then refusing the settings host's lookup keeps the overrides for
+/// the session without a second writer every two minutes. If a reload still
+/// arrives, [`reassert_after_reload`] stops refusing and returns to re-sending.
+/// `CORDIAL_KEEP_FLAGS=0` turns this off. See ADR-066.
+fn keep_settings() {
+    use std::sync::atomic::Ordering;
+    if std::env::var("CORDIAL_KEEP_FLAGS").is_ok_and(|v| v == "0")
+        || REFUSAL_FAILED.load(Ordering::Acquire)
+    {
+        return;
+    }
+    // SAFETY: stores one atomic in netdb_compat.cpp.
+    unsafe { cordial_netdb_refuse_settings_host(1) };
+    REFUSING.store(true, Ordering::Release);
+    println!("  flags: keeping these settings for the session; the engine's next reload is refused");
 }
 
 /// How long after the engine's reload line the document goes back.
@@ -915,6 +962,7 @@ pub fn pump_pending() {
         }
         Err(e) => println!("  flags: engine reloaded its settings; handing overrides back failed: {e}"),
     }
+    keep_settings();
     REDELIVERY_BUSY.store(false, Ordering::Release);
 }
 
@@ -936,6 +984,38 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn the_settings_host_is_refused_only_when_asked_and_nothing_else_is() {
+        extern "C" {
+            fn cordial_getaddrinfo(
+                node: *const std::ffi::c_char,
+                service: *const std::ffi::c_char,
+                hints: *const std::ffi::c_void,
+                res: *mut *mut std::ffi::c_void,
+            ) -> std::ffi::c_int;
+            fn cordial_freeaddrinfo(p: *mut std::ffi::c_void);
+        }
+        let lookup = |host: &std::ffi::CStr| {
+            let mut res = std::ptr::null_mut();
+            // SAFETY: valid C strings, null hints, and the list is freed with
+            // the shim's own free.
+            let rc = unsafe { cordial_getaddrinfo(host.as_ptr(), std::ptr::null(), std::ptr::null(), &mut res) };
+            if !res.is_null() {
+                // SAFETY: `res` came from `cordial_getaddrinfo` just above.
+                unsafe { cordial_freeaddrinfo(res) };
+            }
+            rc
+        };
+        // SAFETY: stores one atomic.
+        unsafe { cordial_netdb_refuse_settings_host(1) };
+        let refused = lookup(c"ClientSettingsCDN.roblox.com");
+        let other = lookup(c"localhost");
+        // SAFETY: stores one atomic.
+        unsafe { cordial_netdb_refuse_settings_host(0) };
+        assert_eq!(refused, 2, "bionic EAI_AGAIN");
+        assert_eq!(other, 0, "only the settings host is refused");
+    }
 
     fn map(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()

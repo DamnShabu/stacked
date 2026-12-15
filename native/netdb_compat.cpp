@@ -41,7 +41,10 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <strings.h>
 
 #include <netdb.h>
 #include <sys/socket.h>
@@ -118,7 +121,27 @@ void free_bionic_list(BionicAddrinfo* p) {
 
 } // namespace
 
+namespace {
+/// Set once the client has its settings for the session; see
+/// `cordial_netdb_refuse_settings_host`.
+std::atomic<bool> g_refuse_settings_host{false};
+
+/// The host the engine's `DynamicFastVariableReloader` fetches from
+/// (docs/analysis/flag-init.md, section 47).
+constexpr const char* kSettingsHost = "clientsettingscdn.roblox.com";
+} // namespace
+
 extern "C" {
+
+/// From now on, answer a lookup of the engine's settings host with a
+/// temporary failure, so its two-minute reload cannot replace the settings
+/// Cordial delivered. Handing them back after every reload instead was
+/// followed by two segfaults, each near a re-send; see ADR-066. A refusal
+/// rather than a made-up address, so the engine's fetch fails by name and
+/// keeps what it has, which is the failure path its own offline start uses.
+void cordial_netdb_refuse_settings_host(int on) {
+    g_refuse_settings_host.store(on != 0, std::memory_order_release);
+}
 
 /// bionic-layout `getaddrinfo`, forwarding to the host resolver.
 ///
@@ -138,6 +161,15 @@ int cordial_getaddrinfo(const char* node, const char* service,
         host_hints.ai_socktype = hints->ai_socktype;
         host_hints.ai_protocol = hints->ai_protocol;
         host_hints_p = &host_hints;
+    }
+
+    if (node && g_refuse_settings_host.load(std::memory_order_acquire) &&
+        strcasecmp(node, kSettingsHost) == 0) {
+        std::printf("  flags: kept the engine's settings reload from replacing them (%s refused)\n",
+                    kSettingsHost);
+        std::fflush(stdout);
+        if (res) *res = nullptr;
+        return 2; // bionic EAI_AGAIN
     }
 
     struct addrinfo* out = nullptr;
