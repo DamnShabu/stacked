@@ -488,9 +488,8 @@ fn is_roblox_flag(key: &str) -> bool {
 ///
 /// **The later fetch is periodic, every 120 s, and appears to replace rather
 /// than merge** -- it drops overrides for keys Roblox's document does not even
-/// contain. [`reassert_after_reload`] can hand the document back after each
-/// one, off by default because doing so crashed the engine, and records the
-/// evidence.
+/// contain. [`reassert_after_reload`] hands the document back after each one
+/// and records the evidence.
 fn apply_overrides(doc: String) -> String {
     let resolved = crate::flags::resolve(crate::flags::collect());
     if resolved.is_empty() {
@@ -803,15 +802,6 @@ pub fn remember_native(native: *mut std::ffi::c_void) {
 /// The document is loaded off the pump because [`load`] may fetch over HTTP,
 /// and handed to the engine back on the pump by [`pump_pending`]. Skipped when no `DF*` override is in force,
 /// since then there is nothing the reloader took away.
-///
-/// **Off by default since two crashes.** A client exited with a segmentation
-/// fault inside the re-send, and a second one within 30 s after a re-send had
-/// answered 0, each after a dozen clean ones. Moving the call onto the pump
-/// addressed the first and not the second, which puts the fault in the engine
-/// applying the document rather than in who hands it over (`INFERRED` from
-/// where both logs stop; not reproduced). `CORDIAL_REASSERT_FLAGS=1` turns it
-/// back on; without it a `DF*` override lasts until the first reload, about
-/// two minutes. `FFlag`/`FInt`/`FString` overrides are unaffected.
 pub fn reassert_after_reload() {
     use std::sync::atomic::Ordering;
 
@@ -822,19 +812,10 @@ pub fn reassert_after_reload() {
     if DELIVERED_AT.get().is_none_or(|t| t.elapsed() < Duration::from_secs(60)) {
         return;
     }
-    // Off unless asked for. Two clients segfaulted within seconds of a
-    // re-send, one inside the call and one after it had answered 0, so the
-    // engine evidently does not take a whole second document mid-game safely,
-    // whichever thread hands it over. Said once per run rather than every two
-    // minutes, so the log shows why a `DF*` override stopped applying.
-    if !std::env::var("CORDIAL_REASSERT_FLAGS").is_ok_and(|v| v == "1") {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            println!(
-                "  flags: engine reloaded its settings; not handing overrides back \
-                 (CORDIAL_REASSERT_FLAGS=1 to, at a risk of crashing)"
-            );
-        });
+    // The control for the measurement above: with it off, the reloader's
+    // revert is what you get.
+    if std::env::var("CORDIAL_REASSERT_FLAGS").is_ok_and(|v| v == "0") {
+        println!("  flags: engine reloaded its settings; CORDIAL_REASSERT_FLAGS=0, leaving them");
         return;
     }
     let resolved = crate::flags::resolve(crate::flags::collect());
